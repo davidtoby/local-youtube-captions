@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地 AI 字幕</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1>本地 AI 字幕</h1>
+    <span class="connection" id="connection" data-state="checking">检查连接</span>
+  </header>
+  <main>
+    <p id="video" class="video">正在读取当前标签页…</p>
+    <section id="job" class="job" aria-labelledby="job-title" hidden>
+      <p class="model" id="model"></p>
+      <h2 id="job-title"></h2>
+      <p id="detail" role="status"></p>
+      <progress id="progress" max="100" hidden aria-label="字幕生成进度"></progress>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div id="actions" class="actions" hidden>
+      <button type="button" id="primary"></button>
+      <div id="cached-actions" class="cached-actions" hidden>
+        <button type="button" id="export" class="secondary">保存到 Downloads</button>
+        <button type="button" id="regenerate" class="secondary">用所选模型重新生成</button>
+      </div>
+      <button type="button" id="live" class="secondary" hidden></button>
+    </div>
+    <details id="settings" hidden open>
+      <summary>生成设置</summary>
+      <label for="asr">本地转写模型</label>
+      <select id="asr"></select>
+      <label for="editor">校准与翻译模型</label>
+      <select id="editor"></select>
+      <p id="model-destination" hidden></p>
+      <div class="preferences">
+        <label class="save-option"><input type="checkbox" id="autosave"> 自动保存到 Downloads</label>
+        <button type="button" id="defaults" class="secondary">设为默认</button>
+      </div>
+      <p id="settings-note" role="status" hidden></p>
+    </details>
+  </main>
+</body>
+</html>

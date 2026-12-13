@@ -1,0 +1,83 @@
+# Local YouTube Captions · 本地 AI 字幕
+
+简体中文 · [English](README.en.md)
+
+在 Apple Silicon Mac 上，为没有字幕的 YouTube 视频生成**中英双语字幕**。在 Chrome 点一次按钮，插件会提取整段音轨、转写、翻译，并按视频时间显示双语字幕。生成后默认将一份 `.en-zh.srt` 保存到 macOS 的 `~/Downloads`。
+
+如果视频没有 CC，或者已有的字幕缺少你需要的语种，可以用视频原声生成字幕。这个项目把沉浸式翻译 **YouTube AI 字幕**的核心流程带到本机，包括从音频生成字幕、翻译、播放器内同步显示和导出。你可以自己选择转写和翻译模型，每次生成的字幕文件也都能本地留存。 [沉浸式翻译的 YouTube AI 字幕说明](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
+
+## v0.3.0 功能
+
+- **本地语音转写**。支持 Whisper Large v3、Whisper Large v3 Turbo、Qwen3-ASR 0.6B 和 1.7B。Qwen 使用 MLX 8-bit 权重和单独的 ForcedAligner 做词级对齐。
+- **结合上下文校准和翻译**。自动识别英文或中文原声。可以用本机 Gemma 4 E4B 校准错字并翻译成另一种语言，也可以选择配置好的 DeepSeek 或兼容的 API 模型。面板可以保存默认组合。
+- **一份双语 SRT**。每条字幕把英文和中文放在同一组起止时间下，校准和翻译沿用原声的时间码。浏览器同步显示，文件也可以在支持 SRT 的播放器中使用。
+- **可关闭的生成面板**。可以查看模型、处理阶段、完成百分比和预计剩余时间。关闭面板后任务继续。回看同一视频时可直接复用本地缓存，避免重复转写。
+
+## 界面示例
+
+以下截图使用演示数据，展示实际插件界面及播放器叠加字幕。
+
+<img src="docs/images/generation-panel.png" width="380" alt="控制面板显示 Qwen3-ASR 和 Gemma、校准翻译进度、预计剩余时间、模型选择和自动保存设置">
+
+![在播放器时间轴 0:06 显示同步的中英双语字幕](docs/images/bilingual-playback.png)
+
+## 安装
+
+需要 Apple Silicon Mac、Homebrew 和 Chrome 116 或更新版本。首次安装需要网络和磁盘空间来下载模型。
+
+```bash
+git clone https://github.com/davidtoby/local-youtube-captions.git
+cd local-youtube-captions
+brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
+./setup.command full
+./start.command
+```
+
+1. 在 Chrome 打开 `chrome://extensions` 并打开「开发者模式」。
+2. 点「加载已解压的扩展程序」，选择这个仓库里的 `extension/` 文件夹，然后可以把扩展固定到工具栏。
+3. 打开常规 YouTube 视频观看页，点插件图标，再点「生成双语字幕」。使用时保持本地服务在运行。
+
+`full` 安装默认组合 **Whisper Large v3 + Gemma 4 E4B**。如需额外安装 Turbo 和两款 Qwen 模型，运行 `./setup.command turbo qwen`。已有的模型会复用。更新已安装版本时，重启 `start.command`，在 Chrome 扩展页点「重新加载」，再刷新视频页。
+
+## 数据和设置
+
+- 选择本机 Gemma 时，转写、校准和翻译均在 Mac 上执行。音轨通过 `yt-dlp` 获取，服务仅监听本机的 `127.0.0.1:8769`。
+- 配置外部校准翻译模型是可选的。插件从 `~/.key/LLM-API-Key.token` 读取 [TOML 配置](#api-模型配置)。选用 API 模型时，字幕文本和相邻文本会发送给面板标出的服务，音频在本机转写。使用本地模型无需配置密钥。
+- 项目把缓存保存在 `.local/caption-cache/`，按视频 ID 读取。默认导出位置是 `~/Downloads`。需要对比模型时，可以选另一组模型，再点「用所选模型重新生成」。
+
+## API 模型配置
+
+<details>
+<summary>查看可选 TOML 配置示例</summary>
+
+在自己的 Mac 上创建 `~/.key/LLM-API-Key.token`，填入服务商给出的实际模型 ID 和密钥。建议用 `chmod 600 ~/.key/LLM-API-Key.token` 限制文件读取权限。
+
+```toml
+[providers.deepseek]
+display_name = "DeepSeek"
+api_type = "openai_chat_completions"
+api_key = "REPLACE_WITH_YOUR_KEY"
+chat_completions_url = "https://api.deepseek.com/chat/completions"
+model = "REPLACE_WITH_PROVIDER_MODEL_ID"
+```
+
+也可配置其他 OpenAI Chat Completions 兼容服务。Ollama 使用 `api_type = "ollama_chat"` 和 `chat_url`。
+
+</details>
+
+## 命令行和实测
+
+命令行也支持本地文件。它会在指定的新目录中生成一份双语 SRT。
+
+```bash
+./batch-srt.command --file "/path/to/video.mp4" \
+  --asr qwen-1.7b --output-dir "$PWD/subtitle-output"
+```
+
+把 `--file` 换成 `--url` 可处理单个 YouTube 视频链接。可用 `--language en` 或 `--language zh` 指定原声语种。在 M3 Pro 的一组 88.5 秒中英文合成样音上，Qwen3-ASR 0.6B 用时 11.86 秒，1.7B 用时 12.61 秒，Whisper Large v3 Turbo 用时 36.56 秒，Large v3 用时 62.50 秒。 [方法、错率和内存实测](BENCHMARK.md)
+
+## 适用范围
+
+v0.3.0 支持常规 YouTube 观看页及中英文原声，完整音轨模式需要先取得可用音轨。服务一次处理一条完整视频。英文视频另有实时模式，使用 `whisper.cpp base.en` 和 Argos 分段生成字幕。字幕准确度取决于音质、原声和所选模型。
+
+欢迎在 GitHub **Star**、**Fork**，或通过 Issues 分享使用反馈。

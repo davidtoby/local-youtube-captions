@@ -1,0 +1,278 @@
+"""Create synchronized English, Chinese, and bilingual SRTs from a full audio track."""
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from context_translation import flatten, local_gemma, polish_and_translate
+from model_config import ASR_NAMES, CACHE, DEFAULTS, QWEN_ALIGNER, QWEN_PYTHON, QWEN_REPOS, cached_snapshot, providers
+from translation import EnglishToChinese
+
+ROOT = Path(__file__).resolve().parent
+ARGOS = ROOT / ".local/translate-en_zh-1_9"
+TIMECODE = r"[0-9]{2,}:[0-5][0-9]:[0-5][0-9],[0-9]{3}"
+TIMING = re.compile(rf"({TIMECODE}) --> ({TIMECODE})")
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+@dataclass(frozen=True)
+class Cue:
+    start: str
+    end: str
+    text: str
+
+
+def youtube_url(value):
+    url = urlsplit(value)
+    host = url.netloc.lower()
+    query = parse_qs(url.query)
+    identifier = ""
+    if url.scheme == "https":
+        if host == "youtu.be":
+            identifier = url.path.lstrip("/")
+        elif host in {"www.youtube.com", "youtube.com", "m.youtube.com"}:
+            if url.path == "/watch":
+                identifiers = query.get("v", [])
+                identifier = identifiers[0] if len(identifiers) == 1 else ""
+            elif url.path.startswith("/shorts/"):
+                identifier = url.path.removeprefix("/shorts/")
+    if not VIDEO_ID.fullmatch(identifier):
+        raise argparse.ArgumentTypeError("请输入单条 YouTube HTTPS 视频链接。")
+    return f"https://www.youtube.com/watch?v={identifier}"
+
+
+def run(*arguments):
+    subprocess.run(arguments, check=True)
+
+
+def download_audio(url, job):
+    print("获取 YouTube 音轨…", flush=True)
+    metadata = job / "source.json"
+    try:
+        run(
+            "yt-dlp", "--ignore-config", "--no-playlist", "--retries", "0",
+            "--fragment-retries", "0", "--extractor-retries", "0",
+            "--abort-on-unavailable-fragments", "--no-simulate",
+            "--no-progress", "-f", "bestaudio", "-o", str(job / "source.%(ext)s"),
+            "--print-to-file", "after_move:%(.{filepath,duration})j", str(metadata),
+            "--", url,
+        )
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError("YouTube 音轨提取失败。可用 --file 处理已有的本地音视频。") from error
+    source = json.loads(metadata.read_text(encoding="utf-8"))
+    return Path(source["filepath"]), source.get("duration")
+
+
+def audio_duration(audio):
+    with wave.open(str(audio), "rb") as wav:
+        return wav.getnframes() / wav.getframerate()
+
+
+def normalize_audio(source, audio, youtube):
+    metadata = json.loads(subprocess.check_output((
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,start_time:format=duration", "-of", "json",
+        str(source),
+    )))
+    if not metadata.get("streams"):
+        raise ValueError("源文件没有可用音轨。")
+    stream = metadata["streams"][0]
+    print(f"源音轨 {stream['codec_name']}，起点 PTS {stream.get('start_time', '未知')} 秒", flush=True)
+    timeline = () if youtube else ("-start_at_zero",)
+    run(
+        "ffmpeg", "-nostdin", "-v", "error", "-copyts", *timeline, "-i", str(source),
+        "-map", "0:a:0", "-af", "aresample=16000:async=1:first_pts=0",
+        "-ac", "1", "-c:a", "pcm_s16le", str(audio),
+    )
+    return audio_duration(audio)
+
+
+def whisper_runtime():
+    launcher = shutil.which("whisper")
+    if launcher is None:
+        raise FileNotFoundError("未找到已安装的 OpenAI Whisper 命令。")
+    with Path(launcher).open("rb") as script:
+        header = script.readline(4096).decode("utf-8", errors="replace").strip()
+    if not header.startswith("#!"):
+        raise RuntimeError("无法从 whisper 命令获取其 Python 解释器。")
+    return shlex.split(header[2:])
+
+
+def asr_command(model, audio, output, language, checkpoint=None):
+    if model in QWEN_REPOS:
+        if not QWEN_PYTHON.is_file():
+            raise FileNotFoundError("Qwen3-ASR 运行环境尚未安装。")
+        weights = cached_snapshot(QWEN_REPOS[model])
+        aligner = cached_snapshot(QWEN_ALIGNER)
+        return (str(QWEN_PYTHON), str(ROOT / "transcribe_qwen.py"), str(weights),
+                str(aligner), str(audio), str(output), language)
+    path = checkpoint or CACHE / "whisper" / f"{model}.pt"
+    if not path.is_file():
+        raise FileNotFoundError(f"未找到本地 Whisper 权重：{path}")
+    return (*whisper_runtime(), str(ROOT / "transcribe_mps.py"), str(path),
+            str(audio), str(output), language, model)
+
+
+def milliseconds(timecode):
+    hours, minutes, seconds, millis = map(int, re.split(r"[:,]", timecode))
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
+
+
+def read_srt(data, duration=None):
+    cues = []
+    last_start = 0
+    limit = math.ceil(duration * 1000) + 40 if duration is not None else math.inf
+    for index, block in enumerate(re.split(r"\n[ \t]*\n", data.decode("utf-8-sig").strip()), 1):
+        lines = block.splitlines()
+        timing = TIMING.fullmatch(lines[1]) if len(lines) >= 3 else None
+        if timing is None or lines[0] != str(index):
+            raise ValueError(f"SRT 第 {index} 条的编号或时间码不合法。")
+        start, end = timing.groups()
+        start_ms, end_ms = milliseconds(start), milliseconds(end)
+        if not last_start <= start_ms < end_ms <= limit:
+            raise ValueError(f"SRT 第 {index} 条不在有效的音轨时间范围内。")
+        text = "\n".join(lines[2:]).strip()
+        if not text:
+            raise ValueError(f"SRT 第 {index} 条没有字幕文本。")
+        cues.append(Cue(start, end, text))
+        last_start = start_ms
+    return cues
+
+
+def write_srt(cues, texts):
+    return "".join(
+        f"{index}\n{cue.start} --> {cue.end}\n{text}\n\n"
+        for index, (cue, text) in enumerate(zip(cues, texts, strict=True), 1)
+    ).encode("utf-8")
+
+
+def publish(directory, stem, tracks):
+    directory.mkdir()
+    created = []
+    try:
+        for language, data in tracks.items():
+            path = directory / f"{stem}.{language}.srt"
+            with path.open("xb") as file:
+                created.append(path)
+                file.write(data)
+            digest = hashlib.sha256(data).hexdigest()
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise OSError(f"写入后 SHA-256 不一致：{path}")
+            print(f"{path}\n  SHA-256 {digest}", flush=True)
+    except BaseException:
+        for path in created:
+            path.unlink()
+        directory.rmdir()
+        raise
+
+
+def batch(args):
+    def progress(stage):
+        if args.report_progress:
+            print(f"local-captions-stage:{stage}", flush=True)
+
+    if args.output_dir.exists():
+        raise FileExistsError(f"输出目录已存在：{args.output_dir}")
+    if not args.output_dir.parent.is_dir():
+        raise FileNotFoundError(f"输出目录的上级目录不存在：{args.output_dir.parent}")
+    provider = None
+    gemma = None
+    if args.translator == "gemma":
+        gemma = local_gemma(args.translation_model)
+    elif args.translator != "argos":
+        provider = providers().get(args.translator)
+        if not provider:
+            raise ValueError("所选 API 模型未在本机配好。")
+    source = args.file.resolve(strict=True) if args.file else None
+    with tempfile.TemporaryDirectory(prefix="local-batch-captions-") as folder:
+        job = Path(folder)
+        if args.url:
+            progress("download")
+            source, video_duration = download_audio(args.url, job)
+            stem = args.url.rsplit("=", 1)[-1]
+        else:
+            video_duration = None
+            stem = source.stem
+
+        progress("prepare")
+        normalized = job / "normalized.wav"
+        duration = normalize_audio(source, normalized, youtube=bool(args.url))
+        if video_duration is not None and not isinstance(video_duration, (int, float)):
+            raise ValueError("无法读取 YouTube 视频时长。")
+        if video_duration is not None and abs(video_duration - duration) > 1.0:
+            raise ValueError(f"音轨 {duration:.3f}s，YouTube 视频 {video_duration}s，时长差超过 1 秒。")
+        if args.report_progress:
+            print(f"local-captions-duration:{duration:.3f}", flush=True)
+        progress("transcribe")
+        print(f"标准化音轨 {duration:.3f} 秒。开始 {ASR_NAMES[args.asr]} 转写与对齐…", flush=True)
+        run(*asr_command(args.asr, normalized, job, args.language, args.checkpoint))
+        original = read_srt((job / "normalized.srt").read_bytes(), duration)
+        language = (job / "language.txt").read_text(encoding="utf-8").strip()
+
+    progress("translate")
+    texts = [flatten(cue.text) for cue in original]
+    if language not in {"en", "zh", "yue"}:
+        raise ValueError(f"识别到原声语种 {language}。当前支持英语和中文原声。")
+    is_english = language == "en"
+    target = "简体中文" if is_english else "英文"
+    if gemma is not None or provider is not None:
+        label = provider["label"] if provider else "本地 Gemma 4 E4B"
+        print(f"使用 {label} 校准原文并译成{target}…", flush=True)
+
+        def translation_progress(fraction):
+            if args.report_progress:
+                print(f"local-captions-progress:{fraction:.4f}", flush=True)
+
+        pairs = polish_and_translate(texts, target, gemma=gemma, provider=provider,
+                                     progress=translation_progress)
+        texts, translated = zip(*pairs, strict=True)
+    else:
+        if not is_english:
+            raise ValueError("中文原声的英文翻译需要 Gemma 或 API 模型。")
+        translated = EnglishToChinese(ARGOS).translate(texts)
+    if any(not text for text in translated):
+        raise ValueError("本地翻译生成了空字幕。")
+    english, chinese = (texts, translated) if is_english else (translated, texts)
+    bilingual = write_srt(original, (f"{en}\n{zh}" for en, zh in zip(english, chinese, strict=True)))
+    actual = read_srt(bilingual, duration)
+    if [(cue.start, cue.end) for cue in actual] != [(cue.start, cue.end) for cue in original]:
+        raise ValueError("输出字幕的时间轴不一致。")
+    if any(len(cue.text.splitlines()) != 2 for cue in actual):
+        raise ValueError("双语字幕必须每条包含一行英文和一行中文。")
+    progress("save")
+    publish(args.output_dir, stem, {"en-zh": bilingual})
+    print(f"双语字幕 {len(original)} 条 · {original[0].start} → {original[-1].end}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="本机 Whisper Large v3 转写和中英双语 SRT")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--url", type=youtube_url, help="单个 YouTube 视频的链接")
+    source.add_argument("--file", type=Path, help="已有的本地音频或视频文件")
+    parser.add_argument("--output-dir", type=Path, required=True, help="尚未创建的输出目录")
+    parser.add_argument("--asr", choices=ASR_NAMES, default=DEFAULTS["asr"], help="本地转写模型")
+    parser.add_argument("--checkpoint", type=Path, help="指定所选 Whisper 模型的本地 .pt 文件")
+    parser.add_argument("--language", choices=("auto", "en", "zh"), default="auto", help="原声语种")
+    parser.add_argument("--translator", default=DEFAULTS["editor"],
+                        help="校准与翻译模型，gemma、argos 或 api:配置项")
+    parser.add_argument("--translation-model", type=Path, help="Gemma 的本地模型目录")
+    parser.add_argument("--report-progress", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        batch(args)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"字幕生成失败：{error}\n")
+
+
+if __name__ == "__main__":
+    main()

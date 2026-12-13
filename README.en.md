@@ -1,0 +1,63 @@
+# Local YouTube Captions
+
+[简体中文](README.md) · English
+
+Generate **English–Chinese AI captions** for YouTube on an Apple Silicon Mac. One click in Chrome processes the full audio track, transcribes and translates the speech, and displays both languages in sync with the player. The finished bilingual `.en-zh.srt` is saved to `~/Downloads` by default.
+
+Use it when a video has no captions or when the available track lacks the language you need. The project brings the core workflow of Immersive Translate’s **YouTube AI subtitles** to the Mac, including audio-to-subtitle generation, translation, timed playback, and export. You control which models process the video and keep a reusable subtitle file on disk. [Immersive Translate’s description of YouTube AI subtitle generation](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
+
+## What you can do in v0.3.0
+
+- **Transcribe on the Mac.** Choose Whisper Large v3, Whisper Large v3 Turbo, or Qwen3-ASR 0.6B or 1.7B. The Qwen options use 8-bit MLX weights and a separate forced aligner for word-level timing.
+- **Correct and translate with context.** The extension detects English or Chinese speech and generates the other language. Use on-device Gemma 4 E4B or a configured provider such as DeepSeek. You can save your preferred model combination.
+- **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
+- **Track a job and come back to it.** The panel shows the selected models, processing stage, percentage, and estimated time remaining. Jobs continue when the popup closes. Opening the same video later reuses its disk cache.
+
+## Screenshots
+
+These screenshots show the v0.3.0 panel and caption overlay using demo data. The extension panel currently uses Simplified Chinese.
+
+<img src="docs/images/generation-panel.png" width="380" alt="Extension panel showing Qwen3-ASR and Gemma, progress, an estimated time remaining, model settings, and automatic saving">
+
+![English and Chinese captions aligned to the player at 0:06](docs/images/bilingual-playback.png)
+
+## Install
+
+You’ll need an Apple Silicon Mac, Homebrew, and Chrome 116 or later. Initial setup downloads model weights and requires network access and disk space.
+
+```bash
+git clone https://github.com/davidtoby/local-youtube-captions.git
+cd local-youtube-captions
+brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
+./setup.command full
+./start.command
+```
+
+1. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
+2. Select **Load unpacked** and choose the repository’s `extension/` directory. You can pin the extension to the toolbar.
+3. Open a regular YouTube watch page, click the extension, then select **生成双语字幕** (Generate bilingual subtitles). Keep the local service running.
+
+`full` installs the default **Whisper Large v3 + Gemma 4 E4B** setup. To add Turbo and both Qwen models, run `./setup.command turbo qwen`. Setup reuses downloaded weights. To update an existing installation, restart `start.command`, reload the extension in Chrome, and refresh the YouTube page.
+
+## Data and settings
+
+- With Gemma selected, recognition, correction, and translation all run on the Mac. The app fetches the audio track through `yt-dlp`. Its service listens on `127.0.0.1:8769`.
+- API providers are optional. Add compatible endpoints in a [local TOML configuration](README.md#api-模型配置) at `~/.key/LLM-API-Key.token`. When you select a provider, the panel shows where subtitle text and neighboring context are sent. Audio recognition runs on the Mac. The on-device option requires no API key.
+- The app caches results by video ID in `.local/caption-cache/` and saves the export to `~/Downloads` by default. To compare model combinations, select new models and choose **用所选模型重新生成** (Regenerate with selected models).
+
+## Command line and benchmark
+
+To process a local video and write a single bilingual SRT into a new directory:
+
+```bash
+./batch-srt.command --file "/path/to/video.mp4" \
+  --asr qwen-1.7b --output-dir "$PWD/subtitle-output"
+```
+
+Use `--url` for a single YouTube video link. Use `--language en` or `--language zh` to set the source language explicitly. On an M3 Pro, a combined 88.5-second synthetic English and Mandarin test took 11.86 seconds with Qwen3-ASR 0.6B, 12.61 seconds with 1.7B, 36.56 seconds with Whisper Large v3 Turbo, and 62.50 seconds with Large v3. Timing includes model loading and alignment. [Benchmark method, error rates, and memory measurements in Chinese](BENCHMARK.md)
+
+## Scope
+
+v0.3.0 supports regular YouTube watch pages and English or Chinese speech. Full-track generation needs a retrievable audio stream and processes one video at a time. English videos also have an optional live mode using `whisper.cpp base.en` and Argos. Caption quality depends on the source audio and the selected models.
+
+Stars, forks, and feedback through GitHub Issues are welcome.
