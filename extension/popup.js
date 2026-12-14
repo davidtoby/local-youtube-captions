@@ -11,6 +11,8 @@ const actions = byId("actions");
 const primary = byId("primary");
 const live = byId("live");
 const settings = byId("settings");
+const target = byId("target");
+const targetLabel = byId("target-label");
 const asr = byId("asr");
 const editor = byId("editor");
 const autoSave = byId("autosave");
@@ -55,7 +57,10 @@ function populate(select, choices, chosen) {
 
 function setConfig(config) {
   configuration = config;
-  populate(asr, config.asrs, config.defaults.asr);
+  populate(target, config.targets, config.target);
+  const enabled = config.asrs.filter((item) => item.available);
+  const defaultAsr = enabled.find((item) => item.id === config.defaults.asr)?.id ?? enabled[0]?.id ?? "";
+  populate(asr, config.asrs, defaultAsr);
   populate(editor, config.editors, config.defaults.editor);
   autoSave.checked = config.defaults.autoSave;
 }
@@ -85,10 +90,13 @@ function render() {
   live.hidden = !online || (!state?.liveActive && (working || ready));
   live.disabled = busy;
   live.textContent = state?.liveActive ? "停止实时字幕" : "开启实时字幕";
-  primary.disabled = busy || working || (online && !ready && !asr.value);
+  primary.disabled = busy || working || (online && !ready && (!asr.value || !editor.value));
   settings.hidden = !available || !configuration || !online;
-  asr.disabled = editor.disabled = autoSave.disabled = saveDefaults.disabled = busy || working;
-  exportButton.disabled = regenerate.disabled = busy || !online;
+  target.hidden = targetLabel.hidden = !configuration || configuration.targets.length < 2;
+  target.disabled = busy || working;
+  asr.disabled = editor.disabled = autoSave.disabled = saveDefaults.disabled = busy || working || !configuration?.connected;
+  exportButton.disabled = busy || !online;
+  regenerate.disabled = busy || !online || !asr.value || !editor.value;
   destination.textContent = selectedEditor?.host ? `选择此模型会将字幕文本发送到 ${selectedEditor.host}。` : "";
   destination.hidden = !destination.textContent;
   settingsNote.textContent = preferencesMessage || configuration?.warning || "";
@@ -97,7 +105,8 @@ function render() {
   if (!available) return;
   const asrName = configuration?.asrs.find((item) => item.id === (job.asr || asr.value))?.label;
   const editorName = job.editorLabel || selectedEditor?.label;
-  model.textContent = [asrName, editorName].filter(Boolean).join("  ·  ");
+  const device = job.targetLabel || (ready ? "本机" : configuration?.targets.find((item) => item.id === target.value)?.label);
+  model.textContent = [device, asrName, editorName].filter(Boolean).join("  ·  ");
   model.hidden = !model.textContent;
 
   if (working) {
@@ -153,7 +162,8 @@ async function act(type, replace = false) {
   message = preferencesMessage = "";
   render();
   try {
-    const options = { asr: asr.value, editor: editor.value, autoSave: autoSave.checked, replace };
+    const options = { target: target.value, asr: asr.value, editor: editor.value,
+      autoSave: autoSave.checked, replace };
     const response = await request(type, { tabId: state.tabId, videoId: state.videoId, options });
     if (response.job) state.job = response.job;
     if (type === "toggle-batch") state.visible = response.visible;
@@ -175,6 +185,25 @@ primary.addEventListener("click", () => {
     void act("toggle-batch");
   } else {
     void act("generate");
+  }
+});
+target.addEventListener("change", async () => {
+  if (busy || !state?.videoId) return;
+  busy = true;
+  refreshId += 1;
+  message = preferencesMessage = "";
+  render();
+  try {
+    const { config } = await request("target-config", {
+      tabId: state.tabId, videoId: state.videoId, target: target.value,
+    });
+    setConfig(config);
+  } catch (problem) {
+    message = problem.message;
+    setConfig(configuration);
+  } finally {
+    busy = false;
+    render();
   }
 });
 asr.addEventListener("change", render);

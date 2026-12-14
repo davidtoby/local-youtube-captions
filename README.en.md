@@ -6,12 +6,13 @@ Generate **English–Chinese AI captions** for YouTube on an Apple Silicon Mac. 
 
 Use it when a video has no captions or when the available track lacks the language you need. The project brings the core workflow of Immersive Translate’s **YouTube AI subtitles** to the Mac, including audio-to-subtitle generation, translation, timed playback, and export. You control which models process the video and keep a reusable subtitle file on disk. [Immersive Translate’s description of YouTube AI subtitle generation](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
 
-## What you can do in v0.3.0
+## What you can do
 
 - **Transcribe on the Mac.** Choose Whisper Large v3, Whisper Large v3 Turbo, or Qwen3-ASR 0.6B or 1.7B. The Qwen options use 8-bit MLX weights and a separate forced aligner for word-level timing.
 - **Correct and translate with context.** The extension detects English or Chinese speech and generates the other language. Use on-device Gemma 4 E4B or a configured provider such as DeepSeek. You can save your preferred model combination.
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
 - **Track a job and come back to it.** The panel shows the selected models, processing stage, percentage, and estimated time remaining. Jobs continue when the popup closes. Opening the same video later reuses its disk cache.
+- **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
 
 ## Screenshots
 
@@ -45,6 +46,22 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 - API providers are optional. Add compatible endpoints in a [local TOML configuration](README.md#api-模型配置) at `~/.key/LLM-API-Key.token`. When you select a provider, the panel shows where subtitle text and neighboring context are sent. Audio recognition runs on the Mac. The on-device option requires no API key.
 - The app caches results by video ID in `.local/caption-cache/` and saves the export to `~/Downloads` by default. To compare model combinations, select new models and choose **用所选模型重新生成** (Regenerate with selected models).
 
+## Autostart and Mac Studio
+
+After installing the models, run `./install-autostart.command` from the project directory on each Mac that runs the service. It installs startup and recovery entries for the current user and writes to `.local/autostart.log`. A FileVault-protected Mac needs its startup disk unlocked first.
+
+To run models on a second Mac, install the same service there, run `./setup.command full turbo qwen`, and verify noninteractive SSH access. On the Mac that controls the extension, create `.local/caption-executor.json`, then restart the local service and reload the extension.
+
+```json
+{"destination": "your-user@studio-host", "label": "Mac Studio"}
+```
+
+Choose the execution device under **生成设置** (Generation settings). Mac Studio fetches the audio and runs the selected transcription model. Choose Studio Gemma 4 E4B, Studio Gemma 4 26B-A4B if installed, the controlling Mac's Gemma, or a provider configured on the controlling Mac for correction and translation. To add the 26B model, run `./setup.command gemma-26b` on the Studio.
+
+With a Studio editor, the finished captions return over SSH. With a local or API editor, the original timestamped transcript returns over SSH for the next stage. API credentials are read on the Mac where they were configured. The controlling Mac verifies the returned file and handles playback, caching, and export. Each service listens on its own loopback address.
+
+Set the actual SSH account and host name on your own Mac. Verify the SSH host key through a trusted channel before the first connection. Runtime configuration, credentials, and caption caches stay on their respective Macs.
+
 ## Command line and benchmark
 
 To process a local video and write a single bilingual SRT into a new directory:
@@ -58,6 +75,6 @@ Use `--url` for a single YouTube video link. Use `--language en` or `--language 
 
 ## Scope
 
-v0.3.0 supports regular YouTube watch pages and English or Chinese speech. Full-track generation needs a retrievable audio stream and processes one video at a time. English videos also have an optional live mode using `whisper.cpp base.en` and Argos. Caption quality depends on the source audio and the selected models.
+The extension supports regular YouTube watch pages and English or Chinese speech. Full-track generation needs a retrievable audio stream and processes one video at a time. English videos also have an optional live mode using `whisper.cpp base.en` and Argos. Caption quality depends on the source audio and the selected models.
 
 Stars, forks, and feedback through GitHub Issues are welcome.

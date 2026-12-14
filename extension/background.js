@@ -103,6 +103,9 @@ async function panel(message) {
       (message.tabId !== tabId || message.videoId !== videoId)) {
     throw new Error("当前视频已切换。请重新打开控制面板。");
   }
+  if (message.type === "target-config") {
+    return { config: await localRequest("/config?" + new URLSearchParams({ target: message.target })) };
+  }
 
   const page = await pageState(tabId);
   if (message.type === "save-defaults") {

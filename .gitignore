@@ -4,9 +4,15 @@ __pycache__/
 .DS_Store
 .env
 .env.*
+.key/
+.ssh/
+.netrc
 *.token
 *.pem
 *.key
+*.p12
+*.pfx
+*.log
 *.pt
 *.bin
 *.safetensors

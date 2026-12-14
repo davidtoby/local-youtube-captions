@@ -7,20 +7,32 @@ import re
 import urllib.error
 import urllib.request
 
-from model_config import cached_snapshot
+from model_config import GEMMA_MODELS, cached_snapshot
 
-GEMMA_REPO = "unsloth/gemma-4-E4B-it-UD-MLX-4bit"
 BATCH_SIZE = 8
 CONTEXT_SIZE = 3
 
 
-def local_gemma(explicit_path=None):
+def local_gemma(explicit_path=None, *, model="gemma"):
     if importlib.util.find_spec("mlx_lm") is None:
         raise RuntimeError("缺少 MLX LM。请参照 README 安装。")
-    path = explicit_path if explicit_path is not None else cached_snapshot(GEMMA_REPO)
-    if not (path / "config.json").is_file():
-        raise FileNotFoundError("未找到本地 Gemma 4 E4B 模型。")
+    label, repository = GEMMA_MODELS[model]
+    path = explicit_path if explicit_path is not None else cached_snapshot(repository)
+    weights = list(path.glob("*.safetensors"))
+    if not (path / "config.json").is_file() or not weights or not all(file.is_file() for file in weights):
+        raise FileNotFoundError(f"未找到完整的本地 {label} 模型。")
     return path
+
+
+def available_gemma_models():
+    available = []
+    for model, (label, _) in GEMMA_MODELS.items():
+        try:
+            local_gemma(model=model)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        available.append((model, label))
+    return available
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

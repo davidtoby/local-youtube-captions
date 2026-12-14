@@ -6,12 +6,13 @@
 
 如果视频没有 CC，或者已有的字幕缺少你需要的语种，可以用视频原声生成字幕。这个项目把沉浸式翻译 **YouTube AI 字幕**的核心流程带到本机，包括从音频生成字幕、翻译、播放器内同步显示和导出。你可以自己选择转写和翻译模型，每次生成的字幕文件也都能本地留存。 [沉浸式翻译的 YouTube AI 字幕说明](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
 
-## v0.3.0 功能
+## 功能
 
 - **本地语音转写**。支持 Whisper Large v3、Whisper Large v3 Turbo、Qwen3-ASR 0.6B 和 1.7B。Qwen 使用 MLX 8-bit 权重和单独的 ForcedAligner 做词级对齐。
 - **结合上下文校准和翻译**。自动识别英文或中文原声。可以用本机 Gemma 4 E4B 校准错字并翻译成另一种语言，也可以选择配置好的 DeepSeek 或兼容的 API 模型。面板可以保存默认组合。
 - **一份双语 SRT**。每条字幕把英文和中文放在同一组起止时间下，校准和翻译沿用原声的时间码。浏览器同步显示，文件也可以在支持 SRT 的播放器中使用。
 - **可关闭的生成面板**。可以查看模型、处理阶段、完成百分比和预计剩余时间。关闭面板后任务继续。回看同一视频时可直接复用本地缓存，避免重复转写。
+- **跨 Mac 运行**。可以从 Chrome 选择本机或 Mac Studio 转写，在 Studio、本机或已配置的提供商中选择校准与翻译模型。
 
 ## 界面示例
 
@@ -44,6 +45,22 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 - 选择本机 Gemma 时，转写、校准和翻译均在 Mac 上执行。音轨通过 `yt-dlp` 获取，服务仅监听本机的 `127.0.0.1:8769`。
 - 配置外部校准翻译模型是可选的。插件从 `~/.key/LLM-API-Key.token` 读取 [TOML 配置](#api-模型配置)。选用 API 模型时，字幕文本和相邻文本会发送给面板标出的服务，音频在本机转写。使用本地模型无需配置密钥。
 - 项目把缓存保存在 `.local/caption-cache/`，按视频 ID 读取。默认导出位置是 `~/Downloads`。需要对比模型时，可以选另一组模型，再点「用所选模型重新生成」。
+
+## 自启动与 Mac Studio
+
+在每台运行服务的 Mac 上，先完成模型安装，再在项目目录运行 `./install-autostart.command`。它安装当前用户的开机启动和恢复规则，日志在 `.local/autostart.log`。启用了 FileVault 的 Mac 需要先解锁启动磁盘。
+
+若要从当前 Mac 使用另一台 Mac 的模型，请先在远端安装同一版本的服务，用 `./setup.command full turbo qwen` 准备模型，并验证自己的 SSH 配置可以非交互登录远端。在控制插件的 Mac 上创建 `.local/caption-executor.json`，重启本地服务并重新加载扩展。
+
+```json
+{"destination": "your-user@studio-host", "label": "Mac Studio"}
+```
+
+在「生成设置」的「计算设备」中选择本机或 Mac Studio。Studio 获取音轨并执行语音转写。校准与翻译可以选 Studio 的 Gemma 4 E4B、已安装的 Gemma 4 26B-A4B、本机 Gemma，或本机配置的 API 模型。要安装 26B，在 Studio 运行 `./setup.command gemma-26b`。
+
+选择 Studio 模型时，字幕经 Studio 校准和翻译后回传。选择本机或 API 模型时，Studio 仅回传带时间码的原声字幕，由控制插件的 Mac 继续处理。模型 API 密钥由配置它的 Mac 读取。结果通过 SSH 回传并校验，由控制插件的 Mac 负责播放器叠加、缓存和下载。两台服务都只监听各自的回环地址。
+
+请在本机配置实际的 SSH 账号和主机名。首次连接时通过可信渠道核对 SSH 主机密钥。运行配置、连接凭据和字幕缓存保存在各自的 Mac 上。
 
 ## API 模型配置
 
@@ -78,6 +95,6 @@ model = "REPLACE_WITH_PROVIDER_MODEL_ID"
 
 ## 适用范围
 
-v0.3.0 支持常规 YouTube 观看页及中英文原声，完整音轨模式需要先取得可用音轨。服务一次处理一条完整视频。英文视频另有实时模式，使用 `whisper.cpp base.en` 和 Argos 分段生成字幕。字幕准确度取决于音质、原声和所选模型。
+插件支持常规 YouTube 观看页及中英文原声，完整音轨模式需要先取得可用音轨。服务一次处理一条完整视频。英文视频另有实时模式，使用 `whisper.cpp base.en` 和 Argos 分段生成字幕。字幕准确度取决于音质、原声和所选模型。
 
 欢迎在 GitHub **Star**、**Fork**，或通过 Issues 分享使用反馈。

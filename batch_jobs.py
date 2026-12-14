@@ -1,5 +1,6 @@
 """Full-video jobs, model preferences, aligned SRT cache, and local exports."""
 
+import hashlib
 import json
 import math
 import os
@@ -14,7 +15,9 @@ import uuid
 from pathlib import Path
 
 from batch_srt import ROOT, milliseconds, read_srt
+from context_translation import available_gemma_models
 from model_config import ASR_NAMES, DEFAULTS, asr_available, providers
+from studio import Studio, StudioError
 
 STAGES = ("download", "prepare", "transcribe", "translate", "save")
 STAGE_MARKER = "local-captions-stage:"
@@ -74,10 +77,16 @@ def export_srt(source, downloads, title, video_id):
 
 
 class BatchJobs:
-    def __init__(self, cache, downloads=None):
+    def __init__(self, cache, downloads=None, origin=None):
         self.cache = cache
         self.downloads = Path.home() / "Downloads" if downloads is None else downloads
         self.preferences = cache.parent / "caption-defaults.json"
+        try:
+            self.studio = Studio.configured(cache.parent / "caption-executor.json", origin)
+            self.studio_warning = None
+        except (OSError, ValueError):
+            self.studio = None
+            self.studio_warning = "Mac Studio 的连接配置无效。"
         self.lock = threading.Lock()
         self.current = None
         self.worker = None
@@ -85,37 +94,72 @@ class BatchJobs:
         self.closed = False
         self.failures = {}
 
-    def config(self):
-        warning = None
+    def config(self, target=None):
+        warning = self.studio_warning
         try:
             api = providers()
         except ValueError as error:
             api, warning = {}, str(error)
-        editors = [{"id": "gemma", "label": "Gemma 4 E4B · 本机"}]
+        editors = [{"id": key, "label": f"{label} · 本机", "name": label, "kind": "local"}
+                   for key, label in available_gemma_models()]
         editors.extend({"id": key, "label": entry["label"], "host": entry["host"]}
                        for key, entry in api.items())
-        defaults = DEFAULTS | {"autoSave": True}
+        defaults = DEFAULTS | {"autoSave": True, "target": "local"}
         try:
             saved = json.loads(self.preferences.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
+                if saved.get("target") == "studio" and saved.get("editor") == "gemma" and "editorRouting" not in saved:
+                    saved["editor"] = "studio:gemma"
                 defaults.update({key: value for key, value in saved.items() if key in defaults})
         except (OSError, ValueError):
             pass
-        if not isinstance(defaults["asr"], str) or defaults["asr"] not in ASR_NAMES or not asr_available(defaults["asr"]):
+        targets = [{"id": "local", "label": "本机"}]
+        if self.studio:
+            targets.append({"id": "studio", "label": self.studio.label})
+        if defaults["target"] not in [item["id"] for item in targets]:
+            defaults["target"] = "local"
+        target = defaults["target"] if target is None else target
+        asrs = [{"id": key, "label": label, "available": asr_available(key)}
+                for key, label in ASR_NAMES.items()]
+        connected = True
+        if target == "studio" and self.studio:
+            try:
+                remote = self.studio.request("/config?target=local", timeout=3)
+                available = {item["id"] for item in remote.get("asrs", []) if item.get("available")}
+                for item in asrs:
+                    item["available"] = item["id"] in available
+                studio_editors = [
+                    {"id": f"studio:{entry['id']}", "label": f"{entry['name']} · {self.studio.label}"}
+                    for entry in remote.get("editors", []) if entry.get("kind") == "local"
+                ]
+                editors = studio_editors + editors
+            except StudioError as error:
+                warning, connected = str(error), False
+                for item in asrs:
+                    item["available"] = False
+        elif target != "local":
+            target, warning, connected = "local", "未配置所选的计算设备。", False
+        if defaults["asr"] not in [item["id"] for item in asrs if item["available"]]:
             defaults["asr"] = DEFAULTS["asr"]
-        if not isinstance(defaults["editor"], str) or defaults["editor"] not in {entry["id"] for entry in editors}:
-            defaults["editor"] = DEFAULTS["editor"]
+        editor_ids = [item["id"] for item in editors]
+        if defaults["editor"] not in editor_ids or (target == "studio" and defaults["target"] != target):
+            defaults["editor"] = editor_ids[0] if editor_ids else ""
         if not isinstance(defaults["autoSave"], bool):
             defaults["autoSave"] = True
-        return {"asrs": [{"id": key, "label": label, "available": asr_available(key)}
-                         for key, label in ASR_NAMES.items()],
-                "editors": editors, "defaults": defaults, "warning": warning}
+        return {"asrs": asrs, "editors": editors, "defaults": defaults, "warning": warning,
+                "targets": targets, "target": target, "connected": connected}
 
     def _selection(self, values):
-        config = self.config()
+        target = values.get("target")
+        if target not in (None, "local", "studio"):
+            raise ValueError("计算设备选项无效。")
+        config = self.config(target)
+        if not config["connected"]:
+            raise RuntimeError(config["warning"])
         settings = config["defaults"] | {key: values[key] for key in config["defaults"] if key in values}
-        if not isinstance(settings["asr"], str) or settings["asr"] not in ASR_NAMES or not asr_available(settings["asr"]):
-            raise ValueError("所选本地转写模型尚未就绪。")
+        settings["target"] = config["target"]
+        if settings["asr"] not in [item["id"] for item in config["asrs"] if item["available"]]:
+            raise ValueError("所选设备上的转写模型尚未就绪。")
         editors = {item["id"]: item["label"] for item in config["editors"]}
         if not isinstance(settings["editor"], str) or settings["editor"] not in editors:
             raise ValueError("所选校准翻译模型未配置。")
@@ -126,11 +170,15 @@ class BatchJobs:
     def save_defaults(self, values):
         settings, _ = self._selection(values)
         with self.lock:
-            save_json(self.preferences, settings)
+            save_json(self.preferences, settings | {"editorRouting": 1})
         return settings
 
-    def _cached(self, video_id):
-        track = self.cache / video_id / CACHE_FILE
+    def _directory(self, video_id, raw):
+        root = self.cache.parent / "transcript-cache" if raw else self.cache
+        return root / video_id
+
+    def _cached(self, video_id, raw=False):
+        track = self._directory(video_id, raw) / CACHE_FILE
         if not track.is_file():
             return None
         entry = json.loads(track.read_text(encoding="utf-8"))
@@ -147,7 +195,7 @@ class BatchJobs:
             4 + min(100, duration * 0.018),
             1 + duration * 0.004,
             5 + RUNTIME_RATES[job["asr"]] * duration,
-            5 + duration * (0.65 if job["editor"] == "gemma" else 0.18),
+            0 if job["raw"] else self._translation_seconds(job),
             2,
         )
         stage = STAGES.index(job["stage"])
@@ -162,49 +210,86 @@ class BatchJobs:
         return {"percent": min(99, round(100 * progress)),
                 "etaSeconds": max(1, round(remaining + sum(rates[stage + 1:])))}
 
-    def _status(self, video_id, include_cues=False):
+    def _translation_seconds(self, job):
+        model = job["editor"].removeprefix("studio:")
+        return 5 + (job["duration"] or 0) * (0.65 if model.startswith("gemma") else 0.18)
+
+    def _working(self, video_id, raw):
+        return self.current and self.current["id"] == video_id and self.current["raw"] == raw
+
+    def _status(self, video_id, include_cues=False, raw=False):
         job = self.current
-        if job and job["id"] == video_id:
+        if self._working(video_id, raw):
+            progress = job.get("remoteProgress") or self._estimate(job)
             return {"state": "working", "stage": job["stage"], "asr": job["asr"],
-                    "editorLabel": job["editorLabel"], "autoSave": job["autoSave"], **self._estimate(job)}
-        cached = self._cached(video_id)
+                    "editor": job["editor"], "editorLabel": job["editorLabel"], "autoSave": job["autoSave"],
+                    "targetLabel": job["targetLabel"], **progress}
+        failure_key = (video_id, raw)
+        cached = self._cached(video_id, raw)
         if cached:
-            status = {key: cached[key] for key in ("asr", "editorLabel", "download", "downloadError")
+            status = {key: cached[key] for key in ("asr", "editor", "editorLabel", "download", "downloadError", "targetLabel")
                       if key in cached}
-            if video_id in self.failures:
-                status["regenerationError"] = self.failures[video_id]
-            if include_cues:
+            if failure_key in self.failures:
+                status["regenerationError"] = self.failures[failure_key]
+            if include_cues and not raw:
                 status["cues"] = cached["cues"]
             return {"state": "ready", **status}
-        if video_id in self.failures:
-            return {"state": "failed", "error": self.failures[video_id]}
+        if failure_key in self.failures:
+            return {"state": "failed", "error": self.failures[failure_key]}
         return {"state": "idle"}
 
-    def status(self, video_id, include_cues=False):
+    def status(self, video_id, include_cues=False, raw=False):
         with self.lock:
-            return self._status(video_id, include_cues)
+            return self._status(video_id, include_cues, raw)
 
-    def start(self, video_id, values=None):
+    def artifact(self, video_id, raw=False):
+        with self.lock:
+            if self._working(video_id, raw):
+                return None
+            cached = self._cached(video_id, raw)
+            if not cached:
+                return None
+            data = (self._directory(video_id, raw) / cached["file"]).read_bytes()
+            artifact = {"srt": data.decode("utf-8"), "sha256": hashlib.sha256(data).hexdigest(),
+                        "asr": cached["asr"], "editor": cached.get("editor", "gemma"),
+                        "title": cached.get("title", "")}
+            if raw:
+                artifact.update(language=cached["language"], duration=cached["duration"])
+            return artifact
+
+    def start(self, video_id, values=None, raw=False):
         values = values or {}
-        settings, editor_label = self._selection(values)
+        with self.lock:
+            status = self._status(video_id, raw=raw)
+            if status["state"] == "working" or (status["state"] == "ready" and values.get("replace") is not True):
+                return status
+        if raw:
+            asr = values.get("asr")
+            if not isinstance(asr, str) or asr not in ASR_NAMES or not asr_available(asr):
+                raise ValueError("转写模型尚未就绪。")
+            settings, editor_label = {"asr": asr, "editor": "", "target": "local", "autoSave": False}, ""
+        else:
+            settings, editor_label = self._selection(values)
         duration = values.get("duration")
         duration = duration if isinstance(duration, (int, float)) and math.isfinite(duration) and 0 < duration <= 86400 else None
         title = values.get("title")
         title = title[:500] if isinstance(title, str) else ""
         with self.lock:
-            status = self._status(video_id)
+            status = self._status(video_id, raw=raw)
             if status["state"] == "working" or (status["state"] == "ready" and values.get("replace") is not True):
                 return status
             if self.current or self.closed:
                 raise RuntimeError("另一条视频正在生成字幕，请等当前任务完成。")
-            self.failures.pop(video_id, None)
+            self.failures.pop((video_id, raw), None)
+            target_label = self.studio.label if settings["target"] == "studio" else "本机"
             job = {**settings, "id": video_id, "editorLabel": editor_label, "title": title,
                    "stage": "download", "stageStarted": time.monotonic(),
-                   "duration": duration, "fraction": 0}
+                   "duration": duration, "fraction": 0, "targetLabel": target_label,
+                   "replace": values.get("replace") is True, "raw": raw}
             self.current = job
             self.worker = threading.Thread(target=self._generate, args=(job,), daemon=True)
             self.worker.start()
-            return self._status(video_id)
+            return self._status(video_id, raw=raw)
 
     def _download(self, source, entry, video_id):
         try:
@@ -215,7 +300,7 @@ class BatchJobs:
 
     def export(self, video_id, values):
         with self.lock:
-            if self.current and self.current["id"] == video_id:
+            if self._working(video_id, False):
                 raise RuntimeError("字幕仍在生成。")
             entry = self._cached(video_id)
             if not entry:
@@ -229,22 +314,32 @@ class BatchJobs:
 
     def _generate(self, job):
         video_id = job["id"]
+        raw = job["raw"]
+        final = self._directory(video_id, raw)
+        suffix = "source" if raw else "en-zh"
         failure = None
         try:
-            self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with tempfile.TemporaryDirectory(prefix=".job-", dir=self.cache) as folder:
+            final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.TemporaryDirectory(prefix=".job-", dir=final.parent) as folder:
                 staged = Path(folder) / "output"
-                self._run(job, staged)
-                output = staged / f"{video_id}.en-zh.srt"
-                entry = {key: job[key] for key in ("asr", "editorLabel", "title")}
-                entry["cues"] = captions_for_overlay(output)
-                entry["file"] = f"{video_id}.{uuid.uuid4().hex}.en-zh.srt"
+                if job["target"] == "studio":
+                    self._run_remote(job, staged)
+                else:
+                    self._run(job, staged)
+                output = staged / f"{video_id}.{suffix}.srt"
+                entry = {key: job[key] for key in ("asr", "editor", "editorLabel", "title", "targetLabel")}
+                if raw:
+                    meta = json.loads((staged / "transcript.json").read_text(encoding="utf-8"))
+                    entry.update(language=meta["language"], duration=meta["duration"])
+                    read_srt(output.read_bytes(), entry["duration"])
+                else:
+                    entry["cues"] = captions_for_overlay(output)
+                entry["file"] = f"{video_id}.{uuid.uuid4().hex}.{suffix}.srt"
                 if job["autoSave"]:
                     self._download(output, entry, video_id)
                 with self.lock:
                     if not self.closed:
-                        final = self.cache / video_id
-                        old = self._cached(video_id)
+                        old = self._cached(video_id, raw)
                         final.mkdir(exist_ok=True, mode=0o700)
                         destination = final / entry["file"]
                         output.replace(destination)
@@ -253,7 +348,7 @@ class BatchJobs:
                         except OSError:
                             destination.unlink(missing_ok=True)
                             raise
-                        if old and re.fullmatch(rf"{re.escape(video_id)}\.[a-f0-9]{{32}}\.en-zh\.srt", old["file"]):
+                        if old and re.fullmatch(rf"{re.escape(video_id)}\.[a-f0-9]{{32}}\.{suffix}\.srt", old["file"]):
                             (final / old["file"]).unlink(missing_ok=True)
         except (OSError, ValueError, RuntimeError) as error:
             failure = str(error)
@@ -261,19 +356,91 @@ class BatchJobs:
         finally:
             with self.lock:
                 if failure:
-                    self.failures[video_id] = failure
+                    self.failures[(video_id, raw)] = failure
                     if len(self.failures) > 32:
                         self.failures.pop(next(iter(self.failures)))
                 self.process = self.current = None
 
-    def _run(self, job, staged):
+    def _run_remote(self, job, staged):
+        target = self.studio
+        on_studio = job["editor"].startswith("studio:")
+        endpoint = "batch" if on_studio else "transcript"
+        path = f"/{endpoint}/{job['id']}"
+        remote_editor = job["editor"].removeprefix("studio:") if on_studio else ""
+        previous = target.request(path)
+
+        def matches(status):
+            return status.get("asr") == job["asr"] and status.get("editor", "gemma") == remote_editor
+
+        needs_replacement = previous["state"] == "ready" and (
+            not matches(previous) or (on_studio and job["replace"]) or previous.get("regenerationError")
+        )
+        status = target.request(path, {
+            "target": "local", "asr": job["asr"], "editor": remote_editor,
+            "autoSave": False, "replace": bool(needs_replacement),
+            "title": job["title"], "duration": job["duration"],
+        })
+        misses = 0
+        while status.get("state") == "working":
+            with self.lock:
+                if self.closed:
+                    raise RuntimeError("本地服务已停止。")
+                if not matches(status):
+                    raise RuntimeError(f"{target.label} 正在用另一组模型处理该视频。")
+                stage = status.get("stage")
+                if stage in STAGES:
+                    job["stage"] = stage if on_studio or stage != "save" else "transcribe"
+                progress = {key: status.get(key) for key in ("percent", "etaSeconds")}
+                if not on_studio:
+                    if progress["percent"] is not None:
+                        progress["percent"] = round(progress["percent"] * 0.55)
+                    if progress["etaSeconds"] is not None:
+                        progress["etaSeconds"] += round(self._translation_seconds(job))
+                job["remoteProgress"] = progress
+            time.sleep(2)
+            try:
+                status = target.request(path)
+                misses = 0
+            except StudioError:
+                misses += 1
+                if misses >= 3:
+                    raise
+        if status.get("state") != "ready" or status.get("regenerationError"):
+            reason = status.get("error") or status.get("regenerationError") or "字幕任务未完成。"
+            raise RuntimeError(f"{target.label}：{reason}")
+        artifact = target.request(path + "/artifact")
+        srt = artifact.get("srt")
+        if not isinstance(srt, str) or not matches(artifact):
+            raise RuntimeError(f"{target.label} 返回了错误的字幕或模型。")
+        data = srt.encode("utf-8")
+        if hashlib.sha256(data).hexdigest() != artifact.get("sha256"):
+            raise RuntimeError("Mac Studio 字幕文件的 SHA-256 校验失败。")
+        if on_studio:
+            staged.mkdir()
+            (staged / f"{job['id']}.en-zh.srt").write_bytes(data)
+            return
+        language, duration = artifact.get("language"), artifact.get("duration")
+        if language not in {"en", "zh", "yue"} or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+            raise RuntimeError("Mac Studio 转写没有完整的时长或语种信息。")
+        read_srt(data, duration)
+        transcript = staged.parent / f"{job['id']}.srt"
+        transcript.write_bytes(data)
+        with self.lock:
+            job.update(duration=duration, stage="translate", stageStarted=time.monotonic(), fraction=0)
+            job.pop("remoteProgress", None)
+        self._run(job, staged, ("--transcript", str(transcript), "--source-duration", str(duration),
+                                "--language", language))
+
+    def _run(self, job, staged, source=None):
+        if source is None:
+            source = ("--url", f"https://www.youtube.com/watch?v={job['id']}")
+        translator = ("--asr-only",) if job["raw"] else ("--translator", job["editor"])
         with self.lock:
             if self.closed:
                 raise RuntimeError("本地服务已停止。")
             process = self.process = subprocess.Popen(
                 [sys.executable, "-u", str(ROOT / "batch_srt.py"), "--report-progress",
-                 "--url", f"https://www.youtube.com/watch?v={job['id']}",
-                 "--asr", job["asr"], "--translator", job["editor"], "--output-dir", str(staged)],
+                 *source, "--asr", job["asr"], *translator, "--output-dir", str(staged)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", start_new_session=True,
             )

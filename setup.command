@@ -5,8 +5,8 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 for option in "$@"; do
     case "$option" in
-        full|turbo|qwen) ;;
-        *) printf 'Usage: ./setup.command [full] [turbo] [qwen]\n' >&2; exit 2 ;;
+        full|turbo|qwen|gemma-26b) ;;
+        *) printf 'Usage: ./setup.command [full] [turbo] [qwen] [gemma-26b]\n' >&2; exit 2 ;;
     esac
 done
 
@@ -77,6 +77,10 @@ for option in "$@"; do
             uv pip install --python .local/qwen-venv/bin/python 'mlx-qwen3-asr==0.4.4'
             download_snapshots .local/qwen-venv/bin/python 'moona3k/mlx-qwen3-asr-0.6b-8bit' \
                 'moona3k/mlx-qwen3-asr-1.7b-8bit' 'Qwen/Qwen3-ForcedAligner-0.6B'
+            ;;
+        gemma-26b)
+            uv pip install --python .local/venv/bin/python 'mlx-lm==0.32.2'
+            download_snapshots .local/venv/bin/python 'mlx-community/gemma-4-26b-a4b-it-4bit'
             ;;
     esac
 done

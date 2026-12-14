@@ -1,11 +1,14 @@
 """Loopback service for Local YouTube Captions."""
 
 import base64
+import fcntl
 import hashlib
 import json
 import logging
 import re
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +29,7 @@ EXTENSION_ID = hashlib.sha256(KEY).hexdigest()[:32].translate(
 )
 ORIGIN = f"chrome-extension://{EXTENSION_ID}"
 MAX_SECONDS = 8
-VIDEO_JOB = re.compile(r"/batch/([A-Za-z0-9_-]{11})(/export)?")
+VIDEO_JOB = re.compile(r"/(batch|transcript)/([A-Za-z0-9_-]{11})(/export|/artifact)?")
 
 
 class CaptionEngine:
@@ -71,7 +74,7 @@ class CaptionEngine:
 
 class CaptionServer(ThreadingHTTPServer):
     def __init__(self, port=PORT, cache=MODELS / "caption-cache", downloads=None):
-        self.batch_jobs = BatchJobs(cache, downloads)
+        self.batch_jobs = BatchJobs(cache, downloads, ORIGIN)
         super().__init__(("127.0.0.1", port), CaptionHandler)
         self.engine = CaptionEngine()
         self.inference = threading.Lock()
@@ -126,14 +129,24 @@ class CaptionHandler(BaseHTTPRequestHandler):
             self.write_json(403, {"error": "Forbidden origin"})
             return
         if request.path == "/config":
-            self.write_json(200, self.server.batch_jobs.config())
+            self.write_json(200, self.server.batch_jobs.config(parse_qs(request.query).get("target", [None])[0]))
             return
         batch = VIDEO_JOB.fullmatch(request.path)
-        if not batch or batch[2]:
+        if not batch or batch[3] == "/export":
             self.write_json(404, {"error": "Not found"})
             return
+        raw = batch[1] == "transcript"
+        if (raw or batch[3] == "/artifact") and self.headers.get("Origin") != ORIGIN:
+            self.write_json(403, {"error": "Forbidden origin"})
+            return
         try:
-            status = self.server.batch_jobs.status(batch[1], include_cues=request.query == "cues=1")
+            if batch[3] == "/artifact":
+                status = self.server.batch_jobs.artifact(batch[2], raw=raw)
+                if status is None:
+                    self.write_json(404, {"error": "字幕文件尚未生成。"})
+                    return
+            else:
+                status = self.server.batch_jobs.status(batch[2], include_cues=request.query == "cues=1", raw=raw)
         except (OSError, ValueError):
             self.write_json(500, {"error": "无法读取本地字幕缓存。"})
             return
@@ -172,10 +185,14 @@ class CaptionHandler(BaseHTTPRequestHandler):
                 if not batch:
                     self.write_json(200, {"defaults": self.server.batch_jobs.save_defaults(values)})
                     return
-                if batch[2]:
-                    status = self.server.batch_jobs.export(batch[1], values)
+                raw = batch[1] == "transcript"
+                if batch[3] == "/artifact" or (raw and batch[3] == "/export"):
+                    self.write_json(405, {"error": "请使用 GET 读取字幕文件。"})
+                    return
+                if batch[3] == "/export":
+                    status = self.server.batch_jobs.export(batch[2], values)
                 else:
-                    status = self.server.batch_jobs.start(batch[1], values)
+                    status = self.server.batch_jobs.start(batch[2], values, raw=raw)
             except ValueError as error:
                 self.write_json(400, {"error": str(error)})
                 return
@@ -228,10 +245,25 @@ class CaptionHandler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
 
-if __name__ == "__main__":
-    with CaptionServer() as server:
-        print(f"本地字幕服务已启动 · http://{HOST} · Ctrl+C 停止")
+def main():
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    with (MODELS / "caption-service.lock").open("a") as lock:
         try:
-            server.serve_forever()
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if "--ensure-running" not in sys.argv:
+                print(f"本地字幕服务已在 http://{HOST} 运行。")
+            return
+        try:
+            with CaptionServer() as server:
+                print(f"本地字幕服务已启动 · http://{HOST} · Ctrl+C 停止")
+                server.serve_forever()
         except KeyboardInterrupt:
             pass
+
+
+if __name__ == "__main__":
+    main()

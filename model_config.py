@@ -15,6 +15,10 @@ QWEN_REPOS = {
     "qwen-0.6b": "moona3k/mlx-qwen3-asr-0.6b-8bit",
     "qwen-1.7b": "moona3k/mlx-qwen3-asr-1.7b-8bit",
 }
+GEMMA_MODELS = {
+    "gemma": ("Gemma 4 E4B", "unsloth/gemma-4-E4B-it-UD-MLX-4bit"),
+    "gemma-26b": ("Gemma 4 26B-A4B · MLX 4-bit", "mlx-community/gemma-4-26b-a4b-it-4bit"),
+}
 ASR_NAMES = {
     "large-v3": "Whisper Large v3",
     "large-v3-turbo": "Whisper Large v3 Turbo",
