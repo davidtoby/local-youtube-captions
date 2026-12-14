@@ -11,7 +11,7 @@ Use it when a video has no captions or when the available track lacks the langua
 - **Transcribe on the Mac.** Choose Whisper Large v3, Whisper Large v3 Turbo, or Qwen3-ASR 0.6B or 1.7B. The Qwen options use 8-bit MLX weights and a separate forced aligner for word-level timing.
 - **Correct and translate with context.** The extension detects English or Chinese speech and generates the other language. Use on-device Gemma 4 E4B or a configured provider such as DeepSeek. You can save your preferred model combination.
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
-- **Track a job and come back to it.** The panel shows progress and estimated time remaining. The completed result shows actual elapsed time with the speech recognition device, transcription model, and correction and translation model used for that job. Jobs continue when the popup closes.
+- **Track a job and come back to it.** The panel shows progress and estimated time remaining. A completed result shows total elapsed time plus measured transcription and translation times, along with the device and models used. Reopening the video displays the saved measurements. Older jobs show missing measurements as unrecorded, and skipped steps are labeled separately.
 - **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
 - **Reuse existing captions.** Align both languages when available. Translate a single English or Chinese track while keeping its text and timing. Use speech recognition when no usable track is available.
 - **Process videos in parallel.** Start a task from each YouTube tab. Each tab shows its own progress and result, with automatic queueing when resources are busy.
@@ -63,6 +63,8 @@ To run models on a second Mac, install the same service there, run `./setup.comm
 ```
 
 Choose the execution device under **生成设置** (Generation settings). Mac Studio checks existing captions and runs the selected transcription model when needed. Choose Studio Gemma 4 E4B, Studio Gemma 4 26B-A4B if installed, the controlling Mac's Gemma, or a provider configured on the controlling Mac for correction and translation. To add the 26B model, run `./setup.command gemma-26b` on the Studio.
+
+A keyless Ollama HTTPS provider using `/api/chat` is routed over SSH to Studio's loopback Ollama service when its URL host matches the configured Studio SSH host. Other HTTPS providers keep certificate verification.
 
 With a Studio editor, the finished captions return over SSH. With a local or API editor, the Studio returns a timestamped source or a ready-to-use bilingual track. API credentials are read on the Mac where they were configured. The controlling Mac verifies the returned file and handles playback, caching, and export. Each service listens on its own loopback address.
 

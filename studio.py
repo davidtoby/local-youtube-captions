@@ -37,11 +37,18 @@ class Studio:
     def request(self, path, body=None, timeout=5):
         if not STUDIO_ROUTE.fullmatch(path):
             raise ValueError("Mac Studio 的请求路径无效。")
+        return self._loopback_json(8769, path, body, timeout, (
+            "--header", "X-Local-Captions: 1", "--header", f"Origin: {self.origin}",
+        ))
+
+    def ollama_chat(self, body, timeout=180):
+        return self._loopback_json(11434, "/api/chat", body, timeout)
+
+    def _loopback_json(self, port, path, body, timeout, headers=()):
         args = [
             "/usr/bin/curl", "-q", "--noproxy", "*", "--silent", "--show-error",
             "--max-time", str(timeout), "--max-filesize", str(8 * 1024 * 1024),
-            "--header", "X-Local-Captions: 1", "--header", f"Origin: {self.origin}",
-            "--write-out", "\n%{http_code}", f"http://127.0.0.1:8769{path}",
+            *headers, "--write-out", "\n%{http_code}", f"http://127.0.0.1:{port}{path}",
         ]
         data = ""
         if body is not None:

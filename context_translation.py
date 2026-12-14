@@ -4,10 +4,13 @@ import difflib
 import importlib.util
 import json
 import re
+import ssl
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
-from model_config import GEMMA_MODELS, cached_snapshot
+from model_config import GEMMA_MODELS, ROOT, cached_snapshot
+from studio import Studio, StudioError
 
 BATCH_SIZE = 8
 CONTEXT_SIZE = 3
@@ -40,12 +43,40 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def studio_ollama(provider):
+    if provider["api_type"] != "ollama_chat" or provider["key"]:
+        return None
+    endpoint = urlsplit(provider["endpoint"])
+    if endpoint.scheme != "https" or endpoint.path.rstrip("/") != "/api/chat":
+        return None
+    try:
+        studio = Studio.configured(ROOT / ".local/caption-executor.json", None)
+    except (OSError, ValueError):
+        return None
+    host = endpoint.hostname
+    if studio and host and host.casefold().rstrip(".") == studio.destination.rsplit("@", 1)[-1].casefold().rstrip("."):
+        return studio
+    return None
+
+
 def request_api(provider, prompt):
     messages = [{"role": "user", "content": prompt}]
     body = {"model": provider["model"], "messages": messages}
     ollama = provider["api_type"] == "ollama_chat"
     if ollama:
         body.update(stream=False, think=False, format="json", options={"temperature": 0})
+        studio = studio_ollama(provider)
+        if studio:
+            try:
+                data = studio.ollama_chat(body)
+                content = data["message"]["content"]
+                if not isinstance(content, str):
+                    raise ValueError
+                return content
+            except StudioError as error:
+                raise RuntimeError(f"{provider['label']} 的 SSH 调用失败：{error}") from None
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError(f"{provider['label']} 的 Ollama 回复格式异常。") from None
     else:
         body.update(max_tokens=2800, temperature=0)
         if provider["host"] == "api.deepseek.com":
@@ -62,6 +93,10 @@ def request_api(provider, prompt):
         return data["message"]["content"] if ollama else data["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"{provider['label']} 请求失败（HTTP {error.code}）。") from None
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise RuntimeError(f"{provider['label']} 的 HTTPS 证书校验失败。") from None
+        raise RuntimeError(f"{provider['label']} 暂时无法连接。") from None
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         raise RuntimeError(f"{provider['label']} 暂时无法连接或返回格式异常。") from None
 

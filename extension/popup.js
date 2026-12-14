@@ -5,6 +5,11 @@ const jobCard = byId("job");
 const model = byId("model");
 const title = byId("job-title");
 const elapsed = byId("elapsed");
+const phaseTimes = byId("phase-times");
+const transcribeTime = byId("transcribe-time");
+const translateTime = byId("translate-time");
+const phaseTotal = byId("phase-total");
+const phaseTotalLabel = byId("phase-total-label");
 const runDetails = byId("run-details");
 const runDevice = byId("run-device");
 const runDeviceLabel = byId("run-device-label");
@@ -96,15 +101,31 @@ function etaLabel(seconds) {
   return minutes ? `预计剩余 ${minutes} 分 ${rounded % 60} 秒` : `预计剩余 ${rounded} 秒`;
 }
 
-function elapsedLabel(job) {
-  if (!Number.isFinite(job?.elapsedMs) || job.elapsedMs < 0) return "";
-  const seconds = Math.floor(job.elapsedMs / 1000);
-  const duration = seconds > 0
+function durationLabel(milliseconds) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
+  const seconds = Math.floor(milliseconds / 1000);
+  return seconds > 0
     ? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`
     : "少于 1 秒";
-  const label = job.timingMode === "cache" ? "本次读取耗时"
-    : job.timingMode === "resume" ? "接续处理耗时" : "实际耗时";
-  return `${label} ${duration}`;
+}
+
+function renderTiming(job) {
+  const ready = job?.state === "ready";
+  elapsed.hidden = phaseTimes.hidden = !ready;
+  if (!ready) return;
+  const hasOriginalTotal = job.timingMode !== "cache" && job.timingMode !== "resume";
+  elapsed.textContent = `实际耗时 ${hasOriginalTotal && durationLabel(job.elapsedMs) || "未记录"}`;
+
+  const transcribeSkipped = Boolean(nativeSource(job));
+  const translateSkipped = job.sourceType === "native-bilingual";
+  const asr = transcribeSkipped ? 0 : job.transcribeMs;
+  const translation = translateSkipped ? 0 : job.translateMs;
+  transcribeTime.textContent = transcribeSkipped ? "已跳过" : durationLabel(asr) || "未记录";
+  translateTime.textContent = translateSkipped ? "已跳过" : durationLabel(translation) || "未记录";
+  const hasSum = Number.isFinite(asr) && Number.isFinite(translation) && asr >= 0 && translation >= 0
+    && !(transcribeSkipped && translateSkipped);
+  phaseTotal.hidden = phaseTotalLabel.hidden = !hasSum;
+  if (hasSum) phaseTotal.textContent = durationLabel(asr + translation);
 }
 
 function renderAppearance() {
@@ -158,8 +179,7 @@ function render() {
   error.textContent = message || job?.regenerationError || "";
   error.hidden = !error.textContent;
   jobCard.hidden = actions.hidden = !available;
-  elapsed.textContent = ready ? elapsedLabel(job) : "";
-  elapsed.hidden = !elapsed.textContent;
+  renderTiming(job);
   renderCompletedModels(job);
   renderAppearance();
   progress.hidden = !working;

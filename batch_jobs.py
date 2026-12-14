@@ -25,12 +25,21 @@ STAGE_MARKER = "local-captions-stage:"
 PROGRESS_MARKER = "local-captions-progress:"
 DURATION_MARKER = "local-captions-duration:"
 SOURCE_MARKER = "local-captions-source:"
+TIMING_MARKER = "local-captions-timing:"
+PHASE_TIMING_KEYS = ("transcribeMs", "translateMs")
 ERROR_MARKER = "字幕生成失败："
 CACHE_FILE = "captions.json"
 RUNTIME_RATES = {"large-v3": 0.60, "large-v3-turbo": 0.34, "qwen-0.6b": 0.14, "qwen-1.7b": 0.16}
 ASR_MEMORY = {"large-v3": 7, "large-v3-turbo": 5, "qwen-0.6b": 4, "qwen-1.7b": 5}
 EDITOR_MEMORY = {"gemma": 11.5, "gemma-26b": 28.5}
 MAX_PENDING = 24
+
+
+def phase_timings(data):
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in PHASE_TIMING_KEYS
+            if type(data.get(key)) is int and data[key] >= 0}
 
 
 def captions_for_overlay(path):
@@ -254,7 +263,7 @@ class BatchJobs:
         if cached:
             status = {key: cached[key] for key in (
                 "asr", "editor", "editorLabel", "download", "downloadError", "targetLabel",
-                "elapsedMs", "timingMode", "sourceType",
+                "elapsedMs", "timingMode", "sourceType", *PHASE_TIMING_KEYS,
             ) if key in cached}
             if failure_key in self.failures:
                 status["regenerationError"] = self.failures[failure_key]
@@ -280,6 +289,8 @@ class BatchJobs:
             artifact = {"srt": data.decode("utf-8"), "sha256": hashlib.sha256(data).hexdigest(),
                         "asr": cached["asr"], "editor": cached.get("editor", "gemma"),
                         "title": cached.get("title", ""), "sourceType": cached.get("sourceType", AUDIO)}
+            artifact.update(phase_timings(cached))
+            artifact.update({key: cached[key] for key in ("elapsedMs", "timingMode") if key in cached})
             if raw:
                 artifact.update(language=cached["language"], duration=cached["duration"])
             return artifact
@@ -366,6 +377,7 @@ class BatchJobs:
                 else:
                     entry["cues"] = captions_for_overlay(output)
                 entry["sourceType"] = job["sourceType"]
+                entry.update(phase_timings(job))
                 entry["file"] = f"{video_id}.{uuid.uuid4().hex}.{suffix}.srt"
                 if job["autoSave"]:
                     self._download(output, entry, video_id)
@@ -376,7 +388,7 @@ class BatchJobs:
                         destination = final / entry["file"]
                         output.replace(destination)
                         if not raw:
-                            entry["elapsedMs"] = round((time.monotonic() - job["started"]) * 1000)
+                            entry["elapsedMs"] = job.get("elapsedMs", round((time.monotonic() - job["started"]) * 1000))
                             if "timingMode" in job:
                                 entry["timingMode"] = job["timingMode"]
                         try:
@@ -462,6 +474,13 @@ class BatchJobs:
             if source_type not in SOURCES:
                 raise RuntimeError("Mac Studio 返回了无效的字幕来源。")
             job["sourceType"] = source_type
+            job.update(phase_timings(artifact))
+            original_elapsed = artifact.get("elapsedMs")
+            if (on_studio and job.get("timingMode") in {"cache", "resume"}
+                    and artifact.get("timingMode") not in {"cache", "resume"}
+                    and type(original_elapsed) is int and original_elapsed >= 0):
+                job["elapsedMs"] = original_elapsed
+                job.pop("timingMode", None)
         if on_studio:
             staged.mkdir()
             (staged / f"{job['id']}.en-zh.srt").write_bytes(data)
@@ -534,6 +553,13 @@ class BatchJobs:
                         if kind in SOURCES:
                             with self.lock:
                                 job["sourceType"] = kind
+                    elif line.startswith(TIMING_MARKER):
+                        try:
+                            timing = phase_timings(json.loads(line.removeprefix(TIMING_MARKER)))
+                        except ValueError:
+                            continue
+                        with self.lock:
+                            job.update(timing)
                     elif line.startswith(PROGRESS_MARKER) or re.match(r"^\d+%\|", line):
                         fraction = float(line.removeprefix(PROGRESS_MARKER)) if line.startswith(PROGRESS_MARKER) else int(line.split("%", 1)[0]) / 100
                         with self.lock:

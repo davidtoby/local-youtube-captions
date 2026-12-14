@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from datetime import UTC, datetime
 from dataclasses import dataclass
@@ -202,7 +203,7 @@ def publish(directory, stem, tracks):
         raise
 
 
-def source_transcript(args, progress):
+def source_transcript(args, progress, timings=None):
     if args.transcript:
         if args.source_duration is None or not math.isfinite(args.source_duration) or args.source_duration <= 0:
             raise ValueError("远端转写没有有效的音轨时长。")
@@ -241,22 +242,31 @@ def source_transcript(args, progress):
             print(f"local-captions-duration:{duration:.3f}", flush=True)
         progress("transcribe")
         print(f"标准化音轨 {duration:.3f} 秒。开始 {ASR_NAMES[args.asr]} 转写与对齐…", flush=True)
+        started = time.monotonic()
         run(*asr_command(args.asr, normalized, job, args.language, args.checkpoint))
+        if timings is not None:
+            timings["transcribeMs"] = round((time.monotonic() - started) * 1000)
         original = read_srt((job / "normalized.srt").read_bytes(), duration, stage=f"asr:{args.asr}")
         language = (job / "language.txt").read_text(encoding="utf-8").strip()
         return stem, duration, language, original, AUDIO
 
 
 def batch(args):
+    timings = {}
+
     def progress(stage):
         if args.report_progress:
             print(f"local-captions-stage:{stage}", flush=True)
+
+    def report_timings():
+        if args.report_progress and timings:
+            print(f"local-captions-timing:{json.dumps(timings)}", flush=True)
 
     if args.output_dir.exists():
         raise FileExistsError(f"输出目录已存在：{args.output_dir}")
     if not args.output_dir.parent.is_dir():
         raise FileNotFoundError(f"输出目录的上级目录不存在：{args.output_dir.parent}")
-    stem, duration, language, original, source = source_transcript(args, progress)
+    stem, duration, language, original, source = source_transcript(args, progress, timings)
     if args.report_progress:
         print(f"local-captions-source:{source}", flush=True)
         print(f"local-captions-duration:{duration:.3f}", flush=True)
@@ -268,6 +278,7 @@ def batch(args):
         (args.output_dir / "transcript.json").write_text(
             json.dumps({"language": language, "duration": duration, "sourceType": source}), encoding="utf-8"
         )
+        report_timings()
         return
 
     if source == NATIVE_DUAL:
@@ -290,6 +301,7 @@ def batch(args):
     texts = [flatten(cue.text) for cue in original]
     is_english = language == "en"
     target = "简体中文" if is_english else "英文"
+    started = time.monotonic()
     if gemma is not None or provider is not None:
         label = provider["label"] if provider else GEMMA_MODELS[args.translator][0]
         action = "校准原文并译成" if source == AUDIO else "将已有字幕译成"
@@ -306,6 +318,7 @@ def batch(args):
         if not is_english:
             raise ValueError("中文原声的英文翻译需要 Gemma 或 API 模型。")
         translated = EnglishToChinese(ARGOS).translate(texts)
+    timings["translateMs"] = round((time.monotonic() - started) * 1000)
     if any(not text for text in translated):
         raise ValueError("本地翻译生成了空字幕。")
     english, chinese = (texts, translated) if is_english else (translated, texts)
@@ -317,6 +330,7 @@ def batch(args):
         raise ValueError("双语字幕必须每条包含一行英文和一行中文。")
     progress("save")
     publish(args.output_dir, stem, {"en-zh": bilingual})
+    report_timings()
     print(f"双语字幕 {len(original)} 条 · {original[0].start} → {original[-1].end}", flush=True)
 
 
