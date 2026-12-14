@@ -227,8 +227,10 @@ class BatchJobs:
         failure_key = (video_id, raw)
         cached = self._cached(video_id, raw)
         if cached:
-            status = {key: cached[key] for key in ("asr", "editor", "editorLabel", "download", "downloadError", "targetLabel")
-                      if key in cached}
+            status = {key: cached[key] for key in (
+                "asr", "editor", "editorLabel", "download", "downloadError", "targetLabel",
+                "elapsedMs", "timingMode",
+            ) if key in cached}
             if failure_key in self.failures:
                 status["regenerationError"] = self.failures[failure_key]
             if include_cues and not raw:
@@ -258,6 +260,7 @@ class BatchJobs:
             return artifact
 
     def start(self, video_id, values=None, raw=False):
+        started = time.monotonic()
         values = values or {}
         with self.lock:
             status = self._status(video_id, raw=raw)
@@ -283,7 +286,7 @@ class BatchJobs:
             self.failures.pop((video_id, raw), None)
             target_label = self.studio.label if settings["target"] == "studio" else "本机"
             job = {**settings, "id": video_id, "editorLabel": editor_label, "title": title,
-                   "stage": "download", "stageStarted": time.monotonic(),
+                   "started": started, "stage": "download", "stageStarted": time.monotonic(),
                    "duration": duration, "fraction": 0, "targetLabel": target_label,
                    "replace": values.get("replace") is True, "raw": raw}
             self.current = job
@@ -343,6 +346,10 @@ class BatchJobs:
                         final.mkdir(exist_ok=True, mode=0o700)
                         destination = final / entry["file"]
                         output.replace(destination)
+                        if not raw:
+                            entry["elapsedMs"] = round((time.monotonic() - job["started"]) * 1000)
+                            if "timingMode" in job:
+                                entry["timingMode"] = job["timingMode"]
                         try:
                             save_json(final / CACHE_FILE, entry)
                         except OSError:
@@ -380,6 +387,10 @@ class BatchJobs:
             "autoSave": False, "replace": bool(needs_replacement),
             "title": job["title"], "duration": job["duration"],
         })
+        if on_studio and status.get("state") == "ready":
+            job["timingMode"] = "cache"
+        elif on_studio and previous.get("state") == "working" and matches(previous):
+            job["timingMode"] = "resume"
         misses = 0
         while status.get("state") == "working":
             with self.lock:

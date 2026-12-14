@@ -4,6 +4,7 @@ const connection = byId("connection");
 const jobCard = byId("job");
 const model = byId("model");
 const title = byId("job-title");
+const elapsed = byId("elapsed");
 const detail = byId("detail");
 const progress = byId("progress");
 const error = byId("error");
@@ -72,6 +73,17 @@ function etaLabel(seconds) {
   return minutes ? `预计剩余 ${minutes} 分 ${rounded % 60} 秒` : `预计剩余 ${rounded} 秒`;
 }
 
+function elapsedLabel(job) {
+  if (!Number.isFinite(job?.elapsedMs) || job.elapsedMs < 0) return "";
+  const seconds = Math.floor(job.elapsedMs / 1000);
+  const duration = seconds > 0
+    ? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`
+    : "少于 1 秒";
+  const label = job.timingMode === "cache" ? "本次读取耗时"
+    : job.timingMode === "resume" ? "接续处理耗时" : "实际耗时";
+  return `${label} ${duration}`;
+}
+
 function render() {
   const job = state?.job;
   const available = Boolean(state?.videoId);
@@ -85,6 +97,8 @@ function render() {
   error.textContent = message || job?.regenerationError || "";
   error.hidden = !error.textContent;
   jobCard.hidden = actions.hidden = !available;
+  elapsed.textContent = ready ? elapsedLabel(job) : "";
+  elapsed.hidden = !elapsed.textContent;
   progress.hidden = !working;
   cachedActions.hidden = !ready;
   live.hidden = !online || (!state?.liveActive && (working || ready));
