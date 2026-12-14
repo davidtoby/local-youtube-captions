@@ -22,6 +22,8 @@ from model_config import ASR_NAMES, CACHE, DEFAULTS, GEMMA_MODELS, QWEN_ALIGNER,
 from translation import EnglishToChinese
 from youtube_captions import AUDIO, NATIVE_DUAL, SOURCES, timecode, youtube_captions
 
+TIMED_STAGES = {"captions": "captionsMs", "download": "downloadMs", "prepare": "prepareMs", "save": "publishMs"}
+
 ROOT = Path(__file__).resolve().parent
 ARGOS = ROOT / ".local/translate-en_zh-1_9"
 TIMECODE = r"[0-9]{2,}:[0-5][0-9]:[0-5][0-9],[0-9]{3}"
@@ -245,7 +247,7 @@ def source_transcript(args, progress, timings=None):
         started = time.monotonic()
         run(*asr_command(args.asr, normalized, job, args.language, args.checkpoint))
         if timings is not None:
-            timings["transcribeMs"] = round((time.monotonic() - started) * 1000)
+            timings["transcribeMs"] = int((time.monotonic() - started) * 1000)
         original = read_srt((job / "normalized.srt").read_bytes(), duration, stage=f"asr:{args.asr}")
         language = (job / "language.txt").read_text(encoding="utf-8").strip()
         return stem, duration, language, original, AUDIO
@@ -253,12 +255,24 @@ def source_transcript(args, progress, timings=None):
 
 def batch(args):
     timings = {}
+    current_stage = None
+    stage_started = None
+
+    def finish_stage(now):
+        key = TIMED_STAGES.get(current_stage)
+        if key:
+            timings[key] = timings.get(key, 0) + int((now - stage_started) * 1000)
 
     def progress(stage):
+        nonlocal current_stage, stage_started
+        now = time.monotonic()
+        finish_stage(now)
+        current_stage, stage_started = stage, now
         if args.report_progress:
             print(f"local-captions-stage:{stage}", flush=True)
 
     def report_timings():
+        finish_stage(time.monotonic())
         if args.report_progress and timings:
             print(f"local-captions-timing:{json.dumps(timings)}", flush=True)
 
@@ -286,6 +300,7 @@ def batch(args):
         data = write_srt(original, (cue.text for cue in original))
         read_srt(data, duration, stage="native-bilingual")
         publish(args.output_dir, stem, {"en-zh": data})
+        report_timings()
         return
 
     provider = None
@@ -318,7 +333,7 @@ def batch(args):
         if not is_english:
             raise ValueError("中文原声的英文翻译需要 Gemma 或 API 模型。")
         translated = EnglishToChinese(ARGOS).translate(texts)
-    timings["translateMs"] = round((time.monotonic() - started) * 1000)
+    timings["translateMs"] = int((time.monotonic() - started) * 1000)
     if any(not text for text in translated):
         raise ValueError("本地翻译生成了空字幕。")
     english, chinese = (texts, translated) if is_english else (translated, texts)

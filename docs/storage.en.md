@@ -22,3 +22,21 @@ Paths relative to the project refer to its checkout on the Mac running the servi
 Deleting an export in `~/Downloads/` leaves the playback cache available. To clear the subtitles for a video, remove that video's cache directory on the relevant Mac. Direct command-line use of `batch-srt.command` writes the finished subtitles to its `--output-dir`.
 
 The system temporary directory depends on the launch environment. Common locations are `/tmp` and the macOS user temporary directory. The extension currently has no scheduled sweep for old audio. A forced process termination or power loss may leave a temporary directory behind. The application cleans up its temporary copies of user-supplied media and leaves the supplied files in place.
+
+## How elapsed time is measured
+
+Elapsed time starts when the service receives a new job and ends when the subtitle cache file and any enabled export have been written. It includes waiting. The popup shows the applicable stages to millisecond precision so the displayed values add up to the total.
+
+| Stage | What it includes |
+| --- | --- |
+| Local queue, Studio queue | Waiting for a process slot or model memory on the corresponding Mac. |
+| Waiting for a Studio job | Time spent waiting when the local request attaches to a job already running on Studio. |
+| Check and read existing captions | Fetching the YouTube track list, reading captions, and building their time axis. |
+| Audio download, audio preparation | Fetching the audio, detecting its format, and converting it to a WAV for recognition. |
+| Transcription and word alignment | Starting the recognition model, converting speech to text, and aligning timestamps. |
+| Correction and translation | Loading the local editor or waiting for the chosen API, then correcting and translating captions. |
+| Studio return and verification | Fetching the SRT or source transcript, checking its checksum, and writing a local temporary copy. |
+| SRT, cache, and export | Writing and validating subtitles, saving the playback cache, and exporting to Downloads when enabled. |
+| Scheduling, connection, and polling overhead | Elapsed time outside the separately measured stages, including dispatch, SSH submission, status polling, and subprocess startup. |
+
+The panel labels skipped stages. A previously cached Studio transcript contributes no historical transcription time to a new translation job. Reopening a video shows its saved timing. When reusing a finished Studio result, the app retains the original timing where available. For older jobs with partial measurements, the difference is labeled as unrecorded by stage.

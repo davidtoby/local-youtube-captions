@@ -27,6 +27,9 @@ DURATION_MARKER = "local-captions-duration:"
 SOURCE_MARKER = "local-captions-source:"
 TIMING_MARKER = "local-captions-timing:"
 PHASE_TIMING_KEYS = ("transcribeMs", "translateMs")
+WORKER_TIMING_KEYS = ("captionsMs", "downloadMs", "prepareMs", *PHASE_TIMING_KEYS, "publishMs")
+TIMING_KEYS = ("queueMs", "studioQueueMs", "studioWaitMs", *WORKER_TIMING_KEYS,
+               "returnMs", "coordinationMs")
 ERROR_MARKER = "字幕生成失败："
 CACHE_FILE = "captions.json"
 RUNTIME_RATES = {"large-v3": 0.60, "large-v3-turbo": 0.34, "qwen-0.6b": 0.14, "qwen-1.7b": 0.16}
@@ -35,11 +38,24 @@ EDITOR_MEMORY = {"gemma": 11.5, "gemma-26b": 28.5}
 MAX_PENDING = 24
 
 
-def phase_timings(data):
+def phase_timings(data, keys=PHASE_TIMING_KEYS):
     if not isinstance(data, dict):
         return {}
-    return {key: data[key] for key in PHASE_TIMING_KEYS
+    return {key: data[key] for key in keys
             if type(data.get(key)) is int and data[key] >= 0}
+
+
+def add_timings(job, durations):
+    for key, duration in durations.items():
+        job["timings"][key] = job["timings"].get(key, 0) + duration
+
+
+def timing_breakdown(timings, total_ms):
+    measured = phase_timings(timings, TIMING_KEYS[:-1])
+    remainder = total_ms - sum(measured.values())
+    if remainder < 0:
+        return None
+    return measured | {"coordinationMs": remainder}
 
 
 def captions_for_overlay(path):
@@ -263,7 +279,7 @@ class BatchJobs:
         if cached:
             status = {key: cached[key] for key in (
                 "asr", "editor", "editorLabel", "download", "downloadError", "targetLabel",
-                "elapsedMs", "timingMode", "sourceType", *PHASE_TIMING_KEYS,
+                "elapsedMs", "timingMode", "sourceType", "timingBreakdown", "transcriptReused", *PHASE_TIMING_KEYS,
             ) if key in cached}
             if failure_key in self.failures:
                 status["regenerationError"] = self.failures[failure_key]
@@ -290,7 +306,7 @@ class BatchJobs:
                         "asr": cached["asr"], "editor": cached.get("editor", "gemma"),
                         "title": cached.get("title", ""), "sourceType": cached.get("sourceType", AUDIO)}
             artifact.update(phase_timings(cached))
-            artifact.update({key: cached[key] for key in ("elapsedMs", "timingMode") if key in cached})
+            artifact.update({key: cached[key] for key in ("elapsedMs", "timingMode", "timingBreakdown") if key in cached})
             if raw:
                 artifact.update(language=cached["language"], duration=cached["duration"])
             return artifact
@@ -326,11 +342,12 @@ class BatchJobs:
             job = {**settings, "id": video_id, "editorLabel": editor_label, "title": title,
                    "started": started, "stage": "queued", "stageStarted": time.monotonic(),
                    "duration": duration, "fraction": 0, "targetLabel": target_label,
-                   "replace": values.get("replace") is True, "raw": raw, "sourceType": AUDIO}
+                   "replace": values.get("replace") is True, "raw": raw, "sourceType": AUDIO,
+                   "timings": {}}
             job["worker"] = threading.Thread(target=self._generate, args=(job,), daemon=True)
             self.jobs[(video_id, raw)] = job
             job["worker"].start()
-            return self._status(video_id, raw=raw)
+            return self._status(video_id, raw=raw) | {"startedNew": True}
 
     def _download(self, source, entry, video_id):
         try:
@@ -367,6 +384,7 @@ class BatchJobs:
                     self._run_remote(job, staged)
                 else:
                     self._run(job, staged)
+                publish_started = time.monotonic()
                 output = staged / f"{video_id}.{suffix}.srt"
                 entry = {key: job[key] for key in ("asr", "editor", "editorLabel", "title", "targetLabel")}
                 if raw:
@@ -387,10 +405,18 @@ class BatchJobs:
                         final.mkdir(exist_ok=True, mode=0o700)
                         destination = final / entry["file"]
                         output.replace(destination)
-                        if not raw:
-                            entry["elapsedMs"] = job.get("elapsedMs", round((time.monotonic() - job["started"]) * 1000))
-                            if "timingMode" in job:
-                                entry["timingMode"] = job["timingMode"]
+                        finished = time.monotonic()
+                        add_timings(job, {"publishMs": int((finished - publish_started) * 1000)})
+                        entry["elapsedMs"] = job.get("elapsedMs", round((finished - job["started"]) * 1000))
+                        if "elapsedMs" in job:
+                            breakdown = job.get("originalBreakdown")
+                        else:
+                            breakdown = timing_breakdown(job["timings"], entry["elapsedMs"])
+                        if breakdown is not None:
+                            entry["timingBreakdown"] = breakdown
+                        for key in ("timingMode", "transcriptReused"):
+                            if key in job:
+                                entry[key] = job[key]
                         try:
                             save_json(final / CACHE_FILE, entry)
                         except OSError:
@@ -424,14 +450,17 @@ class BatchJobs:
             not matches(previous) or (on_studio and job["replace"]) or previous.get("regenerationError")
             or "sourceType" not in previous
         )
+        remote_started = time.monotonic()
         status = target.request(path, {
             "target": "local", "asr": job["asr"], "editor": remote_editor,
             "autoSave": False, "replace": bool(needs_replacement),
             "title": job["title"], "duration": job["duration"],
         })
-        if on_studio and status.get("state") == "ready":
+        remote_new = status.get("startedNew") is True
+        remote_cached = status.get("state") == "ready"
+        if on_studio and remote_cached:
             job["timingMode"] = "cache"
-        elif on_studio and previous.get("state") == "working" and matches(previous):
+        elif on_studio and not remote_new and previous.get("state") == "working" and matches(previous):
             job["timingMode"] = "resume"
         misses = 0
         while status.get("state") == "working":
@@ -462,6 +491,7 @@ class BatchJobs:
         if status.get("state") != "ready" or status.get("regenerationError"):
             reason = status.get("error") or status.get("regenerationError") or "字幕任务未完成。"
             raise RuntimeError(f"{target.label}：{reason}")
+        return_started = time.monotonic()
         artifact = target.request(path + "/artifact")
         srt = artifact.get("srt")
         if not isinstance(srt, str) or not matches(artifact):
@@ -476,14 +506,30 @@ class BatchJobs:
             job["sourceType"] = source_type
             job.update(phase_timings(artifact))
             original_elapsed = artifact.get("elapsedMs")
+            remote_breakdown = phase_timings(artifact.get("timingBreakdown"), TIMING_KEYS)
+            if type(original_elapsed) is not int or sum(remote_breakdown.values()) != original_elapsed:
+                remote_breakdown = {}
+            if remote_new:
+                if remote_breakdown:
+                    add_timings(job, phase_timings(remote_breakdown, WORKER_TIMING_KEYS))
+                    add_timings(job, {"studioQueueMs": remote_breakdown.get("queueMs", 0)})
+                else:
+                    # Older Studio services only return model-phase measurements.
+                    add_timings(job, phase_timings(artifact))
+            elif not remote_cached:
+                add_timings(job, {"studioWaitMs": int((return_started - remote_started) * 1000)})
+            if not on_studio and remote_cached and source_type == AUDIO:
+                job["transcriptReused"] = True
             if (on_studio and job.get("timingMode") in {"cache", "resume"}
                     and artifact.get("timingMode") not in {"cache", "resume"}
                     and type(original_elapsed) is int and original_elapsed >= 0):
                 job["elapsedMs"] = original_elapsed
+                job["originalBreakdown"] = remote_breakdown or None
                 job.pop("timingMode", None)
         if on_studio:
             staged.mkdir()
             (staged / f"{job['id']}.en-zh.srt").write_bytes(data)
+            add_timings(job, {"returnMs": int((time.monotonic() - return_started) * 1000)})
             return
         language, duration = artifact.get("language"), artifact.get("duration")
         if language not in {"en", "zh", "yue"} or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
@@ -492,6 +538,7 @@ class BatchJobs:
         transcript = staged.parent / f"{job['id']}.srt"
         transcript.write_bytes(data)
         with self.lock:
+            add_timings(job, {"returnMs": int((time.monotonic() - return_started) * 1000)})
             job.update(duration=duration, stage="translate", stageStarted=time.monotonic(), fraction=0)
             job.pop("remoteProgress", None)
         self._run(job, staged, ("--transcript", str(transcript), "--source-duration", str(duration),
@@ -506,6 +553,7 @@ class BatchJobs:
         asr_memory = 0 if has_transcript else ASR_MEMORY[job["asr"]]
         editor_memory = 0 if job["raw"] or job["sourceType"] == NATIVE_DUAL else EDITOR_MEMORY.get(job["editor"], 0)
         memory = max(1, asr_memory, editor_memory)
+        queued_at = time.monotonic()
         with self.slots:
             self.waiting[key] = memory
             job.update(stage="queued", remoteProgress=None)
@@ -519,6 +567,7 @@ class BatchJobs:
                     self.slots.wait()
                 if self.closed:
                     raise RuntimeError("本地服务已停止。")
+                add_timings(job, {"queueMs": int((time.monotonic() - queued_at) * 1000)})
                 job.update(stage="translate" if has_transcript else "captions",
                            stageStarted=time.monotonic(), fraction=0)
                 process = subprocess.Popen(
@@ -555,11 +604,12 @@ class BatchJobs:
                                 job["sourceType"] = kind
                     elif line.startswith(TIMING_MARKER):
                         try:
-                            timing = phase_timings(json.loads(line.removeprefix(TIMING_MARKER)))
+                            timing = phase_timings(json.loads(line.removeprefix(TIMING_MARKER)), WORKER_TIMING_KEYS)
                         except ValueError:
                             continue
                         with self.lock:
-                            job.update(timing)
+                            add_timings(job, timing)
+                            job.update(phase_timings(timing))
                     elif line.startswith(PROGRESS_MARKER) or re.match(r"^\d+%\|", line):
                         fraction = float(line.removeprefix(PROGRESS_MARKER)) if line.startswith(PROGRESS_MARKER) else int(line.split("%", 1)[0]) / 100
                         with self.lock:

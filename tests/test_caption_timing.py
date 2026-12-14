@@ -12,8 +12,9 @@ SRT = "1\n00:00:00,000 --> 00:00:01,000\nExample.\n示例。\n"
 ORIGINAL = "1\n00:00:00,000 --> 00:00:01,000\nExample.\n"
 VIDEO = "caption0001"
 TIMED_WORKER = """
-import sys
+import sys,time
 from pathlib import Path
+time.sleep(0.15)
 out=Path(sys.argv[sys.argv.index('--output-dir')+1])
 out.mkdir()
 (out/'caption0001.en-zh.srt').write_text(%r)
@@ -24,8 +25,9 @@ print('local-captions-timing:'+%r, flush=True)
 class RemoteFixture:
     label = "Mac Studio"
 
-    def __init__(self, *, hybrid=False):
+    def __init__(self, *, hybrid=False, fresh=False):
         self.hybrid = hybrid
+        self.fresh = fresh
         self.ready = {"state": "ready", "asr": "qwen-0.6b", "editor": "" if hybrid else "gemma",
                       "sourceType": "audio"}
         text = ORIGINAL if hybrid else SRT
@@ -35,14 +37,24 @@ class RemoteFixture:
             "language": "en", "duration": 2.0,
             "transcribeMs": 42000,
         }
-        if not hybrid:
-            self.artifact.update(translateMs=31000, elapsedMs=81200)
+        if not hybrid and not fresh:
+            self.artifact.update(translateMs=31000, elapsedMs=81200, timingBreakdown={
+                "captionsMs": 6000, "downloadMs": 2000, "transcribeMs": 42000,
+                "translateMs": 31000, "publishMs": 100, "coordinationMs": 100,
+            })
+        if fresh:
+            self.artifact.update(transcribeMs=42, elapsedMs=64, timingBreakdown={
+                "queueMs": 5, "captionsMs": 4, "downloadMs": 7, "prepareMs": 2,
+                "transcribeMs": 42, "publishMs": 3, "coordinationMs": 1,
+            })
 
     def request(self, path, payload=None):
         if path.endswith("/artifact"):
             return self.artifact
         if not path.startswith(("/batch/", "/transcript/")):
             raise StudioError("Unexpected path")
+        if self.fresh and payload is not None:
+            return self.ready | {"state": "working", "startedNew": True, "stage": "transcribe"}
         return self.ready
 
 
@@ -71,14 +83,18 @@ class CaptionTimingTest(unittest.TestCase):
         (self.folder / "batch_srt.py").write_text(TIMED_WORKER % (SRT, json.dumps(timing)))
 
     def test_completed_phase_times_persist_after_reopen_and_export(self):
-        self.fixture_worker({"transcribeMs": 10000, "translateMs": 23000})
+        self.fixture_worker({"captionsMs": 5, "downloadMs": 6, "prepareMs": 7,
+                             "transcribeMs": 20, "translateMs": 30, "publishMs": 8})
         with patch("batch_jobs.ROOT", self.folder):
             self.start("local", "gemma")
         reopened = BatchJobs(self.folder / "cache", self.folder / "Downloads")
         state = reopened.status(VIDEO)
-        self.assertEqual((state["transcribeMs"], state["translateMs"]), (10000, 23000))
-        self.assertEqual(reopened.export(VIDEO, {})["translateMs"], 23000)
-        self.assertEqual(reopened.artifact(VIDEO)["transcribeMs"], 10000)
+        self.assertEqual((state["transcribeMs"], state["translateMs"]), (20, 30))
+        self.assertEqual(reopened.export(VIDEO, {})["translateMs"], 30)
+        breakdown = state["timingBreakdown"]
+        self.assertEqual(sum(breakdown.values()), state["elapsedMs"])
+        self.assertEqual(breakdown["downloadMs"], 6)
+        self.assertEqual(reopened.artifact(VIDEO)["timingBreakdown"], breakdown)
 
     def test_studio_cache_reuse_preserves_original_generation_time(self):
         self.jobs.studio = RemoteFixture()
@@ -86,10 +102,23 @@ class CaptionTimingTest(unittest.TestCase):
         self.assertEqual(state["elapsedMs"], 81200)
         self.assertNotEqual(state.get("timingMode"), "cache")
         self.assertEqual((state["transcribeMs"], state["translateMs"]), (42000, 31000))
+        self.assertEqual(state["timingBreakdown"], self.jobs.studio.artifact["timingBreakdown"])
 
     def test_hybrid_combines_studio_transcription_and_local_translation_timing(self):
         self.jobs.studio = RemoteFixture(hybrid=True)
-        self.fixture_worker({"translateMs": 19000})
+        self.fixture_worker({"translateMs": 19})
         with patch("batch_jobs.ROOT", self.folder):
             state = self.start("studio", "gemma")
-        self.assertEqual((state["transcribeMs"], state["translateMs"]), (42000, 19000))
+        self.assertEqual((state["transcribeMs"], state["translateMs"]), (42000, 19))
+        self.assertTrue(state["transcriptReused"])
+        self.assertNotIn("transcribeMs", state["timingBreakdown"])
+        self.assertEqual(sum(state["timingBreakdown"].values()), state["elapsedMs"])
+
+    def test_fresh_hybrid_accounts_for_studio_phases_and_local_translation(self):
+        self.jobs.studio = RemoteFixture(hybrid=True, fresh=True)
+        self.fixture_worker({"translateMs": 19})
+        with patch("batch_jobs.ROOT", self.folder):
+            state = self.start("studio", "gemma")
+        breakdown = state["timingBreakdown"]
+        self.assertEqual((breakdown["studioQueueMs"], breakdown["transcribeMs"], breakdown["translateMs"]), (5, 42, 19))
+        self.assertEqual(sum(breakdown.values()), state["elapsedMs"])

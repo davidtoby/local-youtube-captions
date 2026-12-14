@@ -11,7 +11,7 @@ Use it when a video has no captions or when the available track lacks the langua
 - **Transcribe on the Mac.** Choose Whisper Large v3, Whisper Large v3 Turbo, or Qwen3-ASR 0.6B or 1.7B. The Qwen options use 8-bit MLX weights and a separate forced aligner for word-level timing.
 - **Correct and translate with context.** The extension detects English or Chinese speech and generates the other language. Use on-device Gemma 4 E4B or a configured provider such as DeepSeek. You can save your preferred model combination.
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
-- **Track a job and come back to it.** The panel shows progress and estimated time remaining. A completed result shows total elapsed time plus measured transcription and translation times, along with the device and models used. Reopening the video displays the saved measurements. Older jobs show missing measurements as unrecorded, and skipped steps are labeled separately.
+- **Track a job and come back to it.** The panel shows progress and estimated time remaining. A completed result shows the actual elapsed time, a breakdown that adds up to the total, and the device and models used. Reopening the video displays the saved measurements. [See the workflow and timing breakdown](#job-workflow-and-timing-breakdown)
 - **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
 - **Reuse existing captions.** Align both languages when available. Translate a single English or Chinese track while keeping its text and timing. Use speech recognition when no usable track is available.
 - **Process videos in parallel.** Start a task from each YouTube tab. Each tab shows its own progress and result, with automatic queueing when resources are busy.
@@ -41,6 +41,29 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 3. Open a regular YouTube watch page, click the extension, then select **生成双语字幕** (Generate bilingual subtitles). Keep the local service running.
 
 `full` installs the default **Whisper Large v3 + Gemma 4 E4B** setup. To add Turbo and both Qwen models, run `./setup.command turbo qwen`. Setup reuses downloaded weights. To update an existing installation, restart `start.command`, reload the extension in Chrome, and refresh the YouTube page.
+
+## Job workflow and timing breakdown
+
+1. When you open a video, the extension looks up its ID in the local bilingual cache. A cache hit shows the subtitles and the timing saved with that result.
+2. When you request new subtitles, the job runs on your Mac or Mac Studio. The job queues on the corresponding device if a process slot or model memory is unavailable.
+3. The service checks YouTube for existing captions. It combines usable English and Chinese tracks, or translates the missing language while keeping a single track's text and timestamps. If there are no usable captions, it downloads the audio, converts it to WAV, transcribes and aligns it, then corrects and translates the result.
+4. When using Mac Studio, Studio can return completed bilingual captions or a timestamped source transcript for translation on your Mac or through the selected API. The controlling Mac verifies the returned file, writes the playback cache, and exports it to Downloads when enabled.
+
+**Actual elapsed time** starts when the controlling Mac's service receives a new job and ends when the subtitle cache file and any enabled download copy have been written. The remaining-time estimate updates during processing. The completed panel shows measured durations under **耗时明细** (Timing breakdown).
+
+| Panel entry | What it measures |
+| --- | --- |
+| Local queue, Mac Studio queue | Waiting for a process slot or model memory on the corresponding device. |
+| Waiting for a Studio job | Time this request spent waiting after attaching to a job already running on Studio. |
+| Check and read existing captions | Looking up YouTube caption tracks and reading usable captions and timestamps. |
+| Audio download, audio preparation | Fetching the audio, detecting its format, and converting it to WAV. |
+| Transcription and word alignment | Starting the recognition model, recognizing speech, and aligning timestamps. |
+| Correction and translation | Loading the local editor, or waiting for the chosen API reply, and correcting and translating captions. |
+| Studio return and verification | Fetching the source or completed subtitles, verifying their checksum, and writing a local temporary copy. |
+| SRT, cache, and export | Writing and validating the SRT, saving the playback cache, and exporting to Downloads when enabled. |
+| Scheduling, connection, and polling overhead | Time outside the individually measured stages, such as dispatch, SSH submission, polling, and subprocess startup. |
+
+The durations are displayed to the millisecond and add up to the actual total. Model stages skipped when using existing captions are marked as skipped. Reusing a cached Studio transcript contributes no historical recognition time to the new job. Older jobs with a known total and partial measurements show the difference as unrecorded by stage. [Caption storage, temporary audio, and exports](docs/storage.en.md)
 
 ## Data and settings
 

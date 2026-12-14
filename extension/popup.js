@@ -12,10 +12,7 @@ const model = byId("model");
 const title = byId("job-title");
 const elapsed = byId("elapsed");
 const phaseTimes = byId("phase-times");
-const transcribeTime = byId("transcribe-time");
-const translateTime = byId("translate-time");
-const phaseTotal = byId("phase-total");
-const phaseTotalLabel = byId("phase-total-label");
+const timingRows = byId("timing-rows");
 const runDetails = byId("run-details");
 const runDevice = byId("run-device");
 const runDeviceLabel = byId("run-device-label");
@@ -107,31 +104,72 @@ function etaLabel(seconds) {
   return minutes ? `预计剩余 ${minutes} 分 ${rounded % 60} 秒` : `预计剩余 ${rounded} 秒`;
 }
 
+const timingFields = [
+  ["queueMs", "本机排队"],
+  ["studioQueueMs", "Mac Studio 排队"],
+  ["studioWaitMs", "等待 Studio 任务"],
+  ["captionsMs", "检查与读取已有字幕"],
+  ["downloadMs", "获取音轨"],
+  ["prepareMs", "音频预处理"],
+  ["transcribeMs", "转写与词级对齐"],
+  ["translateMs", "校准与翻译"],
+  ["returnMs", "Studio 回传与校验"],
+  ["publishMs", "生成 SRT、缓存与导出"],
+  ["coordinationMs", "调度、连接与轮询等开销"],
+];
+
+const recordedMs = (value) => Number.isSafeInteger(value) && value >= 0;
+
 function durationLabel(milliseconds) {
-  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
-  const seconds = Math.floor(milliseconds / 1000);
-  return seconds > 0
-    ? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`
-    : "少于 1 秒";
+  const minutes = Math.floor(milliseconds / 60000);
+  const seconds = (milliseconds % 60000 / 1000).toFixed(3).padStart(6, "0");
+  return `${minutes} 分 ${seconds} 秒`;
 }
 
 function renderTiming(job) {
   const ready = job?.state === "ready";
   elapsed.hidden = phaseTimes.hidden = !ready;
   if (!ready) return;
-  const hasOriginalTotal = job.timingMode !== "cache" && job.timingMode !== "resume";
-  elapsed.textContent = `实际耗时 ${hasOriginalTotal && durationLabel(job.elapsedMs) || "未记录"}`;
+  const total = recordedMs(job.elapsedMs) ? job.elapsedMs : null;
+  const label = job.timingMode === "cache" ? "本次读取耗时"
+    : job.timingMode === "resume" ? "本次接续耗时" : "实际总耗时";
+  elapsed.textContent = `${label} ${total === null ? "未记录" : durationLabel(total)}`;
 
-  const transcribeSkipped = Boolean(nativeSource(job));
-  const translateSkipped = job.sourceType === "native-bilingual";
-  const asr = transcribeSkipped ? 0 : job.transcribeMs;
-  const translation = translateSkipped ? 0 : job.translateMs;
-  transcribeTime.textContent = transcribeSkipped ? "已跳过" : durationLabel(asr) || "未记录";
-  translateTime.textContent = translateSkipped ? "已跳过" : durationLabel(translation) || "未记录";
-  const hasSum = Number.isFinite(asr) && Number.isFinite(translation) && asr >= 0 && translation >= 0
-    && !(transcribeSkipped && translateSkipped);
-  phaseTotal.hidden = phaseTotalLabel.hidden = !hasSum;
-  if (hasSum) phaseTotal.textContent = durationLabel(asr + translation);
+  const timings = job.timingBreakdown;
+  const measured = timingFields.filter(([key]) => recordedMs(timings?.[key]));
+  const hasBreakdown = total !== null && measured.length > 0
+    && measured.reduce((sum, [key]) => sum + timings[key], 0) === total;
+  const transcribeSkipped = job.transcriptReused ? "复用原声缓存" : nativeSource(job) ? "已跳过" : "";
+  const translateSkipped = job.sourceType === "native-bilingual" ? "已跳过" : "";
+  let rows;
+  if (hasBreakdown) {
+    rows = timingFields.flatMap(([key, name]) => {
+      if (recordedMs(timings[key])) return [[name, durationLabel(timings[key])]];
+      if (key === "transcribeMs") return [[name, transcribeSkipped || "未分项记录"]];
+      if (key === "translateMs") return [[name, translateSkipped || "未分项记录"]];
+      return [];
+    });
+  } else {
+    const original = job.timingMode !== "cache" && job.timingMode !== "resume";
+    const asr = original && !transcribeSkipped && recordedMs(job.transcribeMs) ? job.transcribeMs : null;
+    const translation = original && !translateSkipped && recordedMs(job.translateMs) ? job.translateMs : null;
+    const measuredTotal = (asr ?? 0) + (translation ?? 0);
+    const comparable = total === null || measuredTotal <= total;
+    rows = [
+      ["转写与词级对齐", transcribeSkipped || (comparable && asr !== null ? durationLabel(asr) : "未分项记录")],
+      ["校准与翻译", translateSkipped || (comparable && translation !== null ? durationLabel(translation) : "未分项记录")],
+    ];
+    if (total !== null) rows.push(["未分项记录", durationLabel(total - (comparable ? measuredTotal : 0))]);
+  }
+  const content = document.createDocumentFragment();
+  for (const [name, value] of rows) {
+    const label = document.createElement("dt");
+    const duration = document.createElement("dd");
+    label.textContent = name;
+    duration.textContent = value;
+    content.append(label, duration);
+  }
+  timingRows.replaceChildren(content);
 }
 
 function renderAppearance() {
