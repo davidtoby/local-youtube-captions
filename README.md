@@ -44,6 +44,10 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 ## 数据和设置
 
+点击扩展图标后，弹窗标题旁会显示 Chrome 当前加载的版本。
+
+字幕主缓存放在项目的 `.local/caption-cache/`，导出的 SRT 副本默认写到 Chrome 所在 Mac 的 `~/Downloads/`。执行转写的 Mac 使用系统临时目录存放音轨，正常结束或普通报错时会清理。 [查看本机与 Mac Studio 的存储位置、清理时机和数据流](docs/storage.md)
+
 - 选择本机 Gemma 时，转写、校准和翻译均在 Mac 上执行。音轨通过 `yt-dlp` 获取，服务仅监听本机的 `127.0.0.1:8769`。
 - 配置外部校准翻译模型是可选的。插件从 `~/.key/LLM-API-Key.token` 读取 [TOML 配置](#api-模型配置)。选用 API 模型时，字幕文本和相邻文本会发送给面板标出的服务，音频在本机转写。使用本地模型无需配置密钥。
 - 项目把缓存保存在 `.local/caption-cache/`，按视频 ID 自动读取。默认导出位置是 `~/Downloads`。删除下载副本后，视频仍从本机缓存加载字幕，也可以在面板再次保存。需要对比模型时，可以选另一组模型，再点「用所选模型重新生成」。

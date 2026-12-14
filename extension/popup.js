@@ -1,4 +1,10 @@
 const byId = (id) => document.getElementById(id);
+const version = chrome.runtime?.getManifest?.().version;
+if (version) {
+  const versionLabel = byId("extension-version");
+  versionLabel.textContent = `v${version}`;
+  versionLabel.hidden = false;
+}
 const video = byId("video");
 const connection = byId("connection");
 const jobCard = byId("job");

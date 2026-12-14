@@ -44,6 +44,10 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 ## Data and settings
 
+The popup header shows the extension version Chrome has loaded.
+
+The main subtitle cache is under the project's `.local/caption-cache/`, and exported SRT copies default to `~/Downloads/` on the Mac running Chrome. The Mac that transcribes audio uses the system temporary directory and cleans it on completion or ordinary failure. [See the storage locations, data flow, and cleanup behavior on both Macs](docs/storage.en.md)
+
 - With Gemma selected, recognition, correction, and translation all run on the Mac. The app fetches the audio track through `yt-dlp`. Its service listens on `127.0.0.1:8769`.
 - API providers are optional. Add compatible endpoints in a [local TOML configuration](README.md#api-模型配置) at `~/.key/LLM-API-Key.token`. When you select a provider, the panel shows where subtitle text and neighboring context are sent. Audio recognition runs on the Mac. The on-device option requires no API key.
 - The app automatically loads results cached by video ID in `.local/caption-cache/` and saves an export to `~/Downloads` by default. Deleting the exported copy leaves the cache available for playback and another export. To compare model combinations, select new models and choose **用所选模型重新生成** (Regenerate with selected models).
