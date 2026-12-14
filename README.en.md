@@ -50,6 +50,8 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 After installing the models, run `./install-autostart.command` from the project directory on each Mac that runs the service. It installs startup and recovery entries for the current user and writes to `.local/autostart.log`. A FileVault-protected Mac needs its startup disk unlocked first.
 
+For subtitle timing issues, check `.local/autostart.log` on the Mac that ran the job. Search for `srt_invalid_timing` and `qwen_srt_timing_repair` to find the stage, cue number, timecodes, and audio duration for a failure or repair.
+
 To run models on a second Mac, install the same service there, run `./setup.command full turbo qwen`, and verify noninteractive SSH access. On the Mac that controls the extension, create `.local/caption-executor.json`, then restart the local service and reload the extension.
 
 ```json

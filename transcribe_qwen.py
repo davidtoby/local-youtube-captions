@@ -1,10 +1,47 @@
 """Transcribe a local WAV with Qwen3-ASR and its MLX forced aligner."""
 
+import json
 import sys
+import wave
+from datetime import UTC, datetime
 from pathlib import Path
 
 from mlx_qwen3_asr import transcribe
-from mlx_qwen3_asr.writers import write_srt
+from mlx_qwen3_asr.writers import _format_timestamp_srt, group_subtitle_segments
+
+
+def write_qwen_srt(result, audio_ms, destination):
+    if not result.segments:
+        raise ValueError("Qwen3-ASR 没有返回带时间轴的字幕。")
+    cues = group_subtitle_segments(result.segments, language=result.language, text=result.text)
+    previous_end = 0
+    with destination.open("w", encoding="utf-8") as output:
+        for index, cue in enumerate(cues):
+            start_ms = round(cue["start"] * 1000)
+            end_ms = round(cue["end"] * 1000)
+            if start_ms == end_ms and previous_end <= start_ms:
+                # Preserve the aligned start and neighboring cues. Infer at most
+                # one second of display time from the free space after this cue.
+                next_start = round(cues[index + 1]["start"] * 1000) if index + 1 < len(cues) else audio_ms
+                inferred_end = min(next_start, audio_ms, start_ms + 1000)
+                if inferred_end > start_ms:
+                    print(json.dumps({
+                        "event": "qwen_srt_timing_repair",
+                        "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                        "stage": "qwen-srt-output",
+                        "cue": index + 1,
+                        "start_ms": start_ms,
+                        "old_end_ms": end_ms,
+                        "end_ms": inferred_end,
+                        "previous_end_ms": previous_end,
+                        "next_start_ms": next_start,
+                        "audio_duration_ms": audio_ms,
+                    }, separators=(",", ":")), file=sys.stderr, flush=True)
+                    end_ms = inferred_end
+            start = _format_timestamp_srt(start_ms / 1000)
+            end = _format_timestamp_srt(end_ms / 1000)
+            output.write(f"{index + 1}\n{start} --> {end}\n{cue['text']}\n\n")
+            previous_end = end_ms
 
 
 def main():
@@ -22,7 +59,9 @@ def main():
     )
     if result.truncated:
         raise ValueError("Qwen3-ASR 的转写遇到输出长度限制。")
-    write_srt(result, str(output / "normalized.srt"))
+    with wave.open(audio, "rb") as wav:
+        audio_ms = round(1000 * wav.getnframes() / wav.getframerate())
+    write_qwen_srt(result, audio_ms, output / "normalized.srt")
     code = {"english": "en", "chinese": "zh", "mandarin": "zh", "cantonese": "yue"}.get(
         result.language.casefold(), result.language
     )

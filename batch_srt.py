@@ -8,8 +8,10 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
+from datetime import UTC, datetime
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -128,9 +130,10 @@ def milliseconds(timecode):
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
 
 
-def read_srt(data, duration=None):
+def read_srt(data, duration=None, *, stage="srt-read"):
     cues = []
     last_start = 0
+    last_end = None
     limit = math.ceil(duration * 1000) + 40 if duration is not None else math.inf
     for index, block in enumerate(re.split(r"\n[ \t]*\n", data.decode("utf-8-sig").strip()), 1):
         lines = block.splitlines()
@@ -140,12 +143,34 @@ def read_srt(data, duration=None):
         start, end = timing.groups()
         start_ms, end_ms = milliseconds(start), milliseconds(end)
         if not last_start <= start_ms < end_ms <= limit:
-            raise ValueError(f"SRT 第 {index} 条不在有效的音轨时间范围内。")
+            reasons = []
+            if start_ms < last_start:
+                reasons.append("开始时间倒序")
+            if start_ms == end_ms:
+                reasons.append("时长为零")
+            elif end_ms < start_ms:
+                reasons.append("结束时间早于开始时间")
+            if end_ms > limit:
+                reasons.append("结束时间超过音轨")
+            print(json.dumps({
+                "event": "srt_invalid_timing",
+                "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                "stage": stage,
+                "cue": index,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "previous_start_ms": last_start if last_end is not None else None,
+                "previous_end_ms": last_end,
+                "audio_duration_ms": round(duration * 1000) if duration is not None else None,
+                "reasons": reasons,
+            }, ensure_ascii=False, separators=(",", ":")), file=sys.stderr, flush=True)
+            raise ValueError(f"SRT 第 {index} 条{'、'.join(reasons)}（{start} → {end}）。")
         text = "\n".join(lines[2:]).strip()
         if not text:
             raise ValueError(f"SRT 第 {index} 条没有字幕文本。")
         cues.append(Cue(start, end, text))
         last_start = start_ms
+        last_end = end_ms
     return cues
 
 
@@ -182,7 +207,7 @@ def source_transcript(args, progress):
             raise ValueError("远端转写没有有效的音轨时长。")
         if args.language == "auto":
             raise ValueError("远端转写没有提供语种。")
-        cues = read_srt(args.transcript.read_bytes(), args.source_duration)
+        cues = read_srt(args.transcript.read_bytes(), args.source_duration, stage="input-transcript")
         return args.transcript.stem, args.source_duration, args.language, cues
 
     with tempfile.TemporaryDirectory(prefix="local-batch-captions-") as folder:
@@ -208,7 +233,7 @@ def source_transcript(args, progress):
         progress("transcribe")
         print(f"标准化音轨 {duration:.3f} 秒。开始 {ASR_NAMES[args.asr]} 转写与对齐…", flush=True)
         run(*asr_command(args.asr, normalized, job, args.language, args.checkpoint))
-        original = read_srt((job / "normalized.srt").read_bytes(), duration)
+        original = read_srt((job / "normalized.srt").read_bytes(), duration, stage=f"asr:{args.asr}")
         language = (job / "language.txt").read_text(encoding="utf-8").strip()
         return stem, duration, language, original
 
@@ -265,7 +290,7 @@ def batch(args):
         raise ValueError("本地翻译生成了空字幕。")
     english, chinese = (texts, translated) if is_english else (translated, texts)
     bilingual = write_srt(original, (f"{en}\n{zh}" for en, zh in zip(english, chinese, strict=True)))
-    actual = read_srt(bilingual, duration)
+    actual = read_srt(bilingual, duration, stage="bilingual-output")
     if [(cue.start, cue.end) for cue in actual] != [(cue.start, cue.end) for cue in original]:
         raise ValueError("输出字幕的时间轴不一致。")
     if any(len(cue.text.splitlines()) != 2 for cue in actual):

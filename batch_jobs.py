@@ -30,7 +30,7 @@ RUNTIME_RATES = {"large-v3": 0.60, "large-v3-turbo": 0.34, "qwen-0.6b": 0.14, "q
 
 def captions_for_overlay(path):
     cues = []
-    for cue in read_srt(path.read_bytes()):
+    for cue in read_srt(path.read_bytes(), stage="bilingual-cache"):
         en, zh = cue.text.splitlines()
         cues.append({"start": milliseconds(cue.start) / 1000,
                      "end": milliseconds(cue.end) / 1000, "en": en, "zh": zh})
@@ -334,7 +334,7 @@ class BatchJobs:
                 if raw:
                     meta = json.loads((staged / "transcript.json").read_text(encoding="utf-8"))
                     entry.update(language=meta["language"], duration=meta["duration"])
-                    read_srt(output.read_bytes(), entry["duration"])
+                    read_srt(output.read_bytes(), entry["duration"], stage="transcript-cache")
                 else:
                     entry["cues"] = captions_for_overlay(output)
                 entry["file"] = f"{video_id}.{uuid.uuid4().hex}.{suffix}.srt"
@@ -433,7 +433,7 @@ class BatchJobs:
         language, duration = artifact.get("language"), artifact.get("duration")
         if language not in {"en", "zh", "yue"} or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
             raise RuntimeError("Mac Studio 转写没有完整的时长或语种信息。")
-        read_srt(data, duration)
+        read_srt(data, duration, stage="studio-transcript")
         transcript = staged.parent / f"{job['id']}.srt"
         transcript.write_bytes(data)
         with self.lock:
