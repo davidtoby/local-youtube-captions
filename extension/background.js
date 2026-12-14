@@ -27,7 +27,7 @@ async function hasRecorder() {
 async function pageState(tabId) {
   const current = await notify(tabId, "check");
   if (current) return current;
-  await chrome.scripting.executeScript({ target: { tabId }, files: ["youtube.js", "page.js"] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["youtube.js", "appearance.js", "page.js"] });
   return notify(tabId, "check");
 }
 
@@ -108,6 +108,11 @@ async function panel(message) {
   }
 
   const page = await pageState(tabId);
+  if (["appearance-set", "appearance-save", "appearance-reset"].includes(message.type)) {
+    const result = await notify(tabId, message.type, { videoId, change: message.change });
+    if (!result) throw new Error("请刷新 YouTube 后再调整字幕外观。");
+    return result;
+  }
   if (message.type === "save-defaults") {
     return localRequest("/config", "POST", message.options);
   }
@@ -143,7 +148,7 @@ async function panel(message) {
     void notify(tabId, "watch-batch", { videoId });
   }
   return {
-    videoId, tabId, title, job, config,
+    videoId, tabId, title, job, config, appearance: page?.appearance,
     liveActive: Boolean(page?.liveActive), visible: page?.visible !== false,
   };
 }

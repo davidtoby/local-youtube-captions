@@ -69,6 +69,9 @@ h1 { font-size: 17px; line-height: 1.3; letter-spacing: .018em; }
 h2 { margin: 5px 0 3px; font-size: 16px; line-height: 1.35; }
 #detail { color: #435650; font-size: 12px; overflow-wrap: anywhere; }
 #elapsed { margin-bottom: 3px; color: #255a48; font-weight: 650; font-variant-numeric: tabular-nums; }
+.run-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 6px 0 8px; font-size: 11px; }
+.run-details dt { color: #52675d; }
+.run-details dd { margin: 0; color: #253b32; font-weight: 600; overflow-wrap: anywhere; }
 
 progress {
   display: block;
@@ -140,4 +143,18 @@ select {
 .save-option { display: flex; align-items: center; gap: 4px; font-size: 11px; }
 .save-option input { accent-color: #195c47; }
 #defaults { font-size: 11px; min-height: 28px; }
-#model-destination, #settings-note { color: #58655d; font-size: 11px; margin-top: 6px; overflow-wrap: anywhere; }
+#model-destination, #settings-note, .appearance-hint, #appearance-note {
+  color: #58655d; font-size: 11px; margin-top: 6px; overflow-wrap: anywhere;
+}
+.appearance-row {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr) 36px 29px;
+  gap: 7px; align-items: center; margin-top: 8px; color: #455851; font-size: 11px;
+}
+.appearance-row output { text-align: right; font-variant-numeric: tabular-nums; }
+.appearance-row input[type="range"] { width: 100%; margin: 0; accent-color: #195c47; }
+.appearance-row input[type="color"] {
+  width: 29px; height: 25px; padding: 2px; border: 1px solid #d7e3db;
+  border-radius: 5px; background: #f5f8f5; cursor: pointer;
+}
+.appearance-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.appearance-actions button { min-height: 28px; font-size: 11px; }

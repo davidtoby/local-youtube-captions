@@ -11,7 +11,7 @@ Use it when a video has no captions or when the available track lacks the langua
 - **Transcribe on the Mac.** Choose Whisper Large v3, Whisper Large v3 Turbo, or Qwen3-ASR 0.6B or 1.7B. The Qwen options use 8-bit MLX weights and a separate forced aligner for word-level timing.
 - **Correct and translate with context.** The extension detects English or Chinese speech and generates the other language. Use on-device Gemma 4 E4B or a configured provider such as DeepSeek. You can save your preferred model combination.
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
-- **Track a job and come back to it.** The panel shows the selected models, processing stage, percentage, and estimated time remaining, then the actual time from receipt through writing the subtitles. Jobs continue when the popup closes, and reopening it shows the result.
+- **Track a job and come back to it.** The panel shows progress and estimated time remaining. The completed result shows actual elapsed time with the speech recognition device, transcription model, and correction and translation model used for that job. Jobs continue when the popup closes.
 - **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
 
 ## Screenshots
@@ -45,6 +45,8 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 - With Gemma selected, recognition, correction, and translation all run on the Mac. The app fetches the audio track through `yt-dlp`. Its service listens on `127.0.0.1:8769`.
 - API providers are optional. Add compatible endpoints in a [local TOML configuration](README.md#api-模型配置) at `~/.key/LLM-API-Key.token`. When you select a provider, the panel shows where subtitle text and neighboring context are sent. Audio recognition runs on the Mac. The on-device option requires no API key.
 - The app automatically loads results cached by video ID in `.local/caption-cache/` and saves an export to `~/Downloads` by default. Deleting the exported copy leaves the cache available for playback and another export. To compare model combinations, select new models and choose **用所选模型重新生成** (Regenerate with selected models).
+
+Drag a visible caption inside the player to reposition it. In **字幕外观** (Caption appearance), choose bilingual, Chinese-only, or English-only display and adjust each mode's font size and text color. Saving the current mode as a default also saves its position for later videos. Restoring saved defaults discards temporary changes on the current video.
 
 ## Autostart and Mac Studio
 

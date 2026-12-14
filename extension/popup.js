@@ -5,6 +5,10 @@ const jobCard = byId("job");
 const model = byId("model");
 const title = byId("job-title");
 const elapsed = byId("elapsed");
+const runDetails = byId("run-details");
+const runDevice = byId("run-device");
+const runAsr = byId("run-asr");
+const runEditor = byId("run-editor");
 const detail = byId("detail");
 const progress = byId("progress");
 const error = byId("error");
@@ -23,6 +27,18 @@ const cachedActions = byId("cached-actions");
 const exportButton = byId("export");
 const regenerate = byId("regenerate");
 const settingsNote = byId("settings-note");
+const appearancePanel = byId("appearance");
+const appearanceMode = byId("appearance-mode");
+const saveAppearance = byId("appearance-save");
+const resetAppearance = byId("appearance-reset");
+const appearanceNote = byId("appearance-note");
+const appearanceFields = CaptionAppearance.languages.map((language) => ({
+  language,
+  row: byId(`${language}-style`),
+  scale: byId(`${language}-scale`),
+  value: byId(`${language}-scale-value`),
+  color: byId(`${language}-color`),
+}));
 
 const stages = {
   download: "正在获取音轨",
@@ -39,6 +55,8 @@ let refreshId = 0;
 let refreshRunning = false;
 let message = "";
 let preferencesMessage = "";
+let appearanceBusy = false;
+let appearanceMessage = "";
 
 async function request(type, fields = {}) {
   const response = await chrome.runtime.sendMessage({ to: "worker", type, ...fields });
@@ -84,6 +102,36 @@ function elapsedLabel(job) {
   return `${label} ${duration}`;
 }
 
+function renderAppearance() {
+  appearancePanel.hidden = !state?.appearance;
+  if (appearancePanel.hidden) return;
+  const { mode, profiles } = CaptionAppearance.normalize(state.appearance);
+  appearanceMode.value = mode;
+  appearanceMode.disabled = saveAppearance.disabled = resetAppearance.disabled = appearanceBusy;
+  for (const field of appearanceFields) {
+    const profile = profiles[mode][field.language];
+    field.row.hidden = mode !== "both" && mode !== field.language;
+    field.scale.disabled = field.color.disabled = appearanceBusy;
+    if (document.activeElement !== field.scale) field.scale.value = profile.scale;
+    field.value.value = `${field.scale.value}%`;
+    if (document.activeElement !== field.color) field.color.value = profile.color;
+  }
+  appearanceNote.textContent = appearanceMessage;
+  appearanceNote.hidden = !appearanceMessage;
+}
+
+function renderCompletedModels(job) {
+  const device = job?.targetLabel;
+  const asr = job?.asr && (configuration?.asrs.find((item) => item.id === job.asr)?.label || job.asr);
+  const editor = job?.editorLabel;
+  runDetails.hidden = job?.state !== "ready" || ![device, asr, editor].some(Boolean);
+  if (!runDetails.hidden) {
+    runDevice.textContent = device || "未记录";
+    runAsr.textContent = asr || "未记录";
+    runEditor.textContent = editor || "未记录";
+  }
+}
+
 function render() {
   const job = state?.job;
   const available = Boolean(state?.videoId);
@@ -99,6 +147,8 @@ function render() {
   jobCard.hidden = actions.hidden = !available;
   elapsed.textContent = ready ? elapsedLabel(job) : "";
   elapsed.hidden = !elapsed.textContent;
+  renderCompletedModels(job);
+  renderAppearance();
   progress.hidden = !working;
   cachedActions.hidden = !ready;
   live.hidden = !online || (!state?.liveActive && (working || ready));
@@ -119,9 +169,9 @@ function render() {
   if (!available) return;
   const asrName = configuration?.asrs.find((item) => item.id === (job.asr || asr.value))?.label;
   const editorName = job.editorLabel || selectedEditor?.label;
-  const device = job.targetLabel || (ready ? "本机" : configuration?.targets.find((item) => item.id === target.value)?.label);
+  const device = job.targetLabel || configuration?.targets.find((item) => item.id === target.value)?.label;
   model.textContent = [device, asrName, editorName].filter(Boolean).join("  ·  ");
-  model.hidden = !model.textContent;
+  model.hidden = ready || !model.textContent;
 
   if (working) {
     title.textContent = stages[job.stage] ?? stages.download;
@@ -130,10 +180,10 @@ function render() {
     else progress.removeAttribute("value");
     primary.textContent = "生成中…";
   } else if (ready) {
-    title.textContent = state.visible ? "双语字幕已开启" : "双语字幕已隐藏";
+    title.textContent = state.visible ? "字幕已开启" : "字幕已隐藏";
     detail.textContent = job.downloadError || (job.download
       ? `已保存到 Downloads · ${job.download}` : "已缓存到本机，下次打开时直接使用。");
-    primary.textContent = state.visible ? "隐藏双语字幕" : "显示双语字幕";
+    primary.textContent = state.visible ? "隐藏字幕" : "显示字幕";
   } else if (job.state === "offline") {
     title.textContent = "需要启动本地服务";
     detail.textContent = job.error;
@@ -150,7 +200,7 @@ function render() {
 }
 
 async function refresh() {
-  if (busy || refreshRunning) return;
+  if (busy || appearanceBusy || refreshRunning) return;
   const id = ++refreshId;
   refreshRunning = true;
   try {
@@ -166,6 +216,24 @@ async function refresh() {
     }
   } finally {
     refreshRunning = false;
+  }
+}
+
+async function actAppearance(type, change) {
+  if (appearanceBusy || !state?.appearance) return;
+  appearanceBusy = true;
+  refreshId += 1;
+  appearanceMessage = "";
+  renderAppearance();
+  try {
+    const { appearance } = await request(type, { tabId: state.tabId, videoId: state.videoId, change });
+    state.appearance = appearance;
+    if (type === "appearance-save") appearanceMessage = "当前模式的外观和位置已设为默认。";
+  } catch (problem) {
+    appearanceMessage = problem.message;
+  } finally {
+    appearanceBusy = false;
+    renderAppearance();
   }
 }
 
@@ -222,6 +290,18 @@ target.addEventListener("change", async () => {
 });
 asr.addEventListener("change", render);
 editor.addEventListener("change", render);
+appearanceMode.addEventListener("change", () => void actAppearance("appearance-set", { mode: appearanceMode.value }));
+for (const field of appearanceFields) {
+  field.scale.addEventListener("input", () => { field.value.value = `${field.scale.value}%`; });
+  field.scale.addEventListener("change", () => void actAppearance("appearance-set", {
+    language: field.language, scale: Number(field.scale.value),
+  }));
+  field.color.addEventListener("change", () => void actAppearance("appearance-set", {
+    language: field.language, color: field.color.value,
+  }));
+}
+saveAppearance.addEventListener("click", () => void actAppearance("appearance-save"));
+resetAppearance.addEventListener("click", () => void actAppearance("appearance-reset"));
 saveDefaults.addEventListener("click", () => void act("save-defaults"));
 regenerate.addEventListener("click", () => void act("generate", true));
 exportButton.addEventListener("click", () => void act("export"));
