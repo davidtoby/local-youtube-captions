@@ -7,7 +7,9 @@ const title = byId("job-title");
 const elapsed = byId("elapsed");
 const runDetails = byId("run-details");
 const runDevice = byId("run-device");
+const runDeviceLabel = byId("run-device-label");
 const runAsr = byId("run-asr");
+const runAsrLabel = byId("run-asr-label");
 const runEditor = byId("run-editor");
 const detail = byId("detail");
 const progress = byId("progress");
@@ -18,6 +20,7 @@ const live = byId("live");
 const settings = byId("settings");
 const target = byId("target");
 const targetLabel = byId("target-label");
+const capacity = byId("capacity");
 const asr = byId("asr");
 const editor = byId("editor");
 const autoSave = byId("autosave");
@@ -41,6 +44,8 @@ const appearanceFields = CaptionAppearance.languages.map((language) => ({
 }));
 
 const stages = {
+  queued: "字幕任务已排队",
+  captions: "正在检查 YouTube 已有字幕",
   download: "正在获取音轨",
   prepare: "正在整理音频时间轴",
   transcribe: "正在转写并对齐时间轴",
@@ -122,14 +127,22 @@ function renderAppearance() {
 
 function renderCompletedModels(job) {
   const device = job?.targetLabel;
-  const asr = job?.asr && (configuration?.asrs.find((item) => item.id === job.asr)?.label || job.asr);
-  const editor = job?.editorLabel;
+  const native = nativeSource(job);
+  const asr = native || (job?.asr && (configuration?.asrs.find((item) => item.id === job.asr)?.label || job.asr));
+  const editor = job?.sourceType === "native-bilingual" ? "直接使用现有字幕" : job?.editorLabel;
   runDetails.hidden = job?.state !== "ready" || ![device, asr, editor].some(Boolean);
   if (!runDetails.hidden) {
+    runDeviceLabel.textContent = native ? "处理设备" : "转写设备";
+    runAsrLabel.textContent = native ? "字幕来源" : "语音转写";
     runDevice.textContent = device || "未记录";
     runAsr.textContent = asr || "未记录";
     runEditor.textContent = editor || "未记录";
   }
+}
+
+function nativeSource(job) {
+  return job?.sourceType === "native-bilingual" ? "YouTube 中英字幕"
+    : job?.sourceType === "native-single" ? "YouTube 单语字幕" : "";
 }
 
 function render() {
@@ -157,6 +170,8 @@ function render() {
   primary.disabled = busy || working || (online && !ready && (!asr.value || !editor.value));
   settings.hidden = !available || !configuration || !online;
   target.hidden = targetLabel.hidden = !configuration || configuration.targets.length < 2;
+  capacity.hidden = !online || !configuration?.connected || !Number.isInteger(configuration?.maxJobs);
+  if (!capacity.hidden) capacity.textContent = `最多并行运行 ${configuration.maxJobs} 个任务，资源不足时自动排队。`;
   target.disabled = busy || working;
   asr.disabled = editor.disabled = autoSave.disabled = saveDefaults.disabled = busy || working || !configuration?.connected;
   exportButton.disabled = busy || !online;
@@ -167,15 +182,17 @@ function render() {
   settingsNote.hidden = !settingsNote.textContent;
 
   if (!available) return;
-  const asrName = configuration?.asrs.find((item) => item.id === (job.asr || asr.value))?.label;
-  const editorName = job.editorLabel || selectedEditor?.label;
+  const native = nativeSource(job);
+  const asrName = native || configuration?.asrs.find((item) => item.id === (job.asr || asr.value))?.label;
+  const editorName = job.sourceType === "native-bilingual" ? "直接使用现有字幕" : job.editorLabel || selectedEditor?.label;
   const device = job.targetLabel || configuration?.targets.find((item) => item.id === target.value)?.label;
   model.textContent = [device, asrName, editorName].filter(Boolean).join("  ·  ");
   model.hidden = ready || !model.textContent;
 
   if (working) {
-    title.textContent = stages[job.stage] ?? stages.download;
-    detail.textContent = (Number.isFinite(job.percent) ? `${job.percent}% · ` : "") + etaLabel(job.etaSeconds);
+    title.textContent = job.stage === "translate" && native ? "正在翻译现有字幕" : stages[job.stage] ?? stages.captions;
+    detail.textContent = job.stage === "queued" ? "计算资源空闲后会自动开始。"
+      : (Number.isFinite(job.percent) ? `${job.percent}% · ` : "") + etaLabel(job.etaSeconds);
     if (Number.isFinite(job.percent)) progress.value = job.percent;
     else progress.removeAttribute("value");
     primary.textContent = "生成中…";

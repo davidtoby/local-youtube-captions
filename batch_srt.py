@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 from context_translation import flatten, local_gemma, polish_and_translate
 from model_config import ASR_NAMES, CACHE, DEFAULTS, GEMMA_MODELS, QWEN_ALIGNER, QWEN_PYTHON, QWEN_REPOS, cached_snapshot, providers
 from translation import EnglishToChinese
+from youtube_captions import AUDIO, NATIVE_DUAL, SOURCES, timecode, youtube_captions
 
 ROOT = Path(__file__).resolve().parent
 ARGOS = ROOT / ".local/translate-en_zh-1_9"
@@ -208,7 +209,15 @@ def source_transcript(args, progress):
         if args.language == "auto":
             raise ValueError("远端转写没有提供语种。")
         cues = read_srt(args.transcript.read_bytes(), args.source_duration, stage="input-transcript")
-        return args.transcript.stem, args.source_duration, args.language, cues
+        return args.transcript.stem, args.source_duration, args.language, cues, args.source_type
+
+    if args.url:
+        progress("captions")
+        native = youtube_captions(args.url)
+        if native:
+            print(f"使用 YouTube 已有字幕 · {native.source} · {len(native.cues)} 条", flush=True)
+            cues = [Cue(timecode(item.start_ms), timecode(item.end_ms), item.text) for item in native.cues]
+            return args.url.rsplit("=", 1)[-1], native.duration, native.language, cues, native.source
 
     with tempfile.TemporaryDirectory(prefix="local-batch-captions-") as folder:
         job = Path(folder)
@@ -235,7 +244,7 @@ def source_transcript(args, progress):
         run(*asr_command(args.asr, normalized, job, args.language, args.checkpoint))
         original = read_srt((job / "normalized.srt").read_bytes(), duration, stage=f"asr:{args.asr}")
         language = (job / "language.txt").read_text(encoding="utf-8").strip()
-        return stem, duration, language, original
+        return stem, duration, language, original, AUDIO
 
 
 def batch(args):
@@ -247,25 +256,35 @@ def batch(args):
         raise FileExistsError(f"输出目录已存在：{args.output_dir}")
     if not args.output_dir.parent.is_dir():
         raise FileNotFoundError(f"输出目录的上级目录不存在：{args.output_dir.parent}")
-    provider = None
-    gemma = None
-    if not args.asr_only:
-        if args.translator in GEMMA_MODELS:
-            gemma = local_gemma(args.translation_model, model=args.translator)
-        elif args.translator != "argos":
-            provider = providers().get(args.translator)
-            if not provider:
-                raise ValueError("所选 API 模型未在本机配好。")
-    stem, duration, language, original = source_transcript(args, progress)
+    stem, duration, language, original, source = source_transcript(args, progress)
+    if args.report_progress:
+        print(f"local-captions-source:{source}", flush=True)
+        print(f"local-captions-duration:{duration:.3f}", flush=True)
     if language not in {"en", "zh", "yue"}:
         raise ValueError(f"识别到原声语种 {language}。当前支持英语和中文原声。")
     if args.asr_only:
         progress("save")
         publish(args.output_dir, stem, {"source": write_srt(original, (cue.text for cue in original))})
         (args.output_dir / "transcript.json").write_text(
-            json.dumps({"language": language, "duration": duration}), encoding="utf-8"
+            json.dumps({"language": language, "duration": duration, "sourceType": source}), encoding="utf-8"
         )
         return
+
+    if source == NATIVE_DUAL:
+        progress("save")
+        data = write_srt(original, (cue.text for cue in original))
+        read_srt(data, duration, stage="native-bilingual")
+        publish(args.output_dir, stem, {"en-zh": data})
+        return
+
+    provider = None
+    gemma = None
+    if args.translator in GEMMA_MODELS:
+        gemma = local_gemma(args.translation_model, model=args.translator)
+    elif args.translator != "argos":
+        provider = providers().get(args.translator)
+        if not provider:
+            raise ValueError("所选 API 模型未在本机配好。")
 
     progress("translate")
     texts = [flatten(cue.text) for cue in original]
@@ -273,14 +292,15 @@ def batch(args):
     target = "简体中文" if is_english else "英文"
     if gemma is not None or provider is not None:
         label = provider["label"] if provider else GEMMA_MODELS[args.translator][0]
-        print(f"使用 {label} 校准原文并译成{target}…", flush=True)
+        action = "校准原文并译成" if source == AUDIO else "将已有字幕译成"
+        print(f"使用 {label} {action}{target}…", flush=True)
 
         def translation_progress(fraction):
             if args.report_progress:
                 print(f"local-captions-progress:{fraction:.4f}", flush=True)
 
         pairs = polish_and_translate(texts, target, gemma=gemma, provider=provider,
-                                     progress=translation_progress)
+                                     progress=translation_progress, correct_source=source == AUDIO)
         texts, translated = zip(*pairs, strict=True)
     else:
         if not is_english:
@@ -308,6 +328,7 @@ def main():
     source.add_argument("--transcript", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--asr-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--source-duration", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--source-type", choices=SOURCES, default=AUDIO, help=argparse.SUPPRESS)
     parser.add_argument("--output-dir", type=Path, required=True, help="尚未创建的输出目录")
     parser.add_argument("--asr", choices=ASR_NAMES, default=DEFAULTS["asr"], help="本地转写模型")
     parser.add_argument("--checkpoint", type=Path, help="指定所选 Whisper 模型的本地 .pt 文件")

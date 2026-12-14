@@ -18,20 +18,30 @@ from batch_srt import ROOT, milliseconds, read_srt
 from context_translation import available_gemma_models
 from model_config import ASR_NAMES, DEFAULTS, asr_available, providers
 from studio import Studio, StudioError
+from youtube_captions import AUDIO, HAN, NATIVE_DUAL, SOURCES
 
-STAGES = ("download", "prepare", "transcribe", "translate", "save")
+STAGES = ("captions", "download", "prepare", "transcribe", "translate", "save")
 STAGE_MARKER = "local-captions-stage:"
 PROGRESS_MARKER = "local-captions-progress:"
 DURATION_MARKER = "local-captions-duration:"
+SOURCE_MARKER = "local-captions-source:"
 ERROR_MARKER = "字幕生成失败："
 CACHE_FILE = "captions.json"
 RUNTIME_RATES = {"large-v3": 0.60, "large-v3-turbo": 0.34, "qwen-0.6b": 0.14, "qwen-1.7b": 0.16}
+ASR_MEMORY = {"large-v3": 7, "large-v3-turbo": 5, "qwen-0.6b": 4, "qwen-1.7b": 5}
+EDITOR_MEMORY = {"gemma": 11.5, "gemma-26b": 28.5}
+MAX_PENDING = 24
 
 
 def captions_for_overlay(path):
     cues = []
     for cue in read_srt(path.read_bytes(), stage="bilingual-cache"):
-        en, zh = cue.text.splitlines()
+        lines = cue.text.splitlines()
+        if len(lines) == 1:
+            # Two native tracks may not cover exactly the same intervals.
+            en, zh = ("", lines[0]) if HAN.search(lines[0]) else (lines[0], "")
+        else:
+            en, zh = lines
         cues.append({"start": milliseconds(cue.start) / 1000,
                      "end": milliseconds(cue.end) / 1000, "en": en, "zh": zh})
     return cues
@@ -88,9 +98,20 @@ class BatchJobs:
             self.studio = None
             self.studio_warning = "Mac Studio 的连接配置无效。"
         self.lock = threading.Lock()
-        self.current = None
-        self.worker = None
-        self.process = None
+        self.slots = threading.Condition(self.lock)
+        self.jobs = {}
+        self.waiting = {}
+        self.processes = {}
+        memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1024**3
+        self.memory_budget = min(memory * 0.68, memory - 8)
+        self.max_jobs = 3 if memory >= 60 else 2 if memory >= 24 else 1
+        try:
+            capacity = json.loads((cache.parent / "caption-capacity.json").read_text(encoding="utf-8"))
+            count = capacity.get("maxJobs") if isinstance(capacity, dict) else None
+            if type(count) is int and 1 <= count <= 8:
+                self.max_jobs = count
+        except (OSError, ValueError):
+            pass
         self.closed = False
         self.failures = {}
 
@@ -122,9 +143,11 @@ class BatchJobs:
         asrs = [{"id": key, "label": label, "available": asr_available(key)}
                 for key, label in ASR_NAMES.items()]
         connected = True
+        max_jobs = self.max_jobs
         if target == "studio" and self.studio:
             try:
                 remote = self.studio.request("/config?target=local", timeout=3)
+                max_jobs = remote.get("maxJobs", 1)
                 available = {item["id"] for item in remote.get("asrs", []) if item.get("available")}
                 for item in asrs:
                     item["available"] = item["id"] in available
@@ -147,7 +170,7 @@ class BatchJobs:
         if not isinstance(defaults["autoSave"], bool):
             defaults["autoSave"] = True
         return {"asrs": asrs, "editors": editors, "defaults": defaults, "warning": warning,
-                "targets": targets, "target": target, "connected": connected}
+                "targets": targets, "target": target, "connected": connected, "maxJobs": max_jobs}
 
     def _selection(self, values):
         target = values.get("target")
@@ -188,14 +211,16 @@ class BatchJobs:
         return entry
 
     def _estimate(self, job):
-        if not job["duration"]:
+        if not job["duration"] or job["stage"] == "queued":
             return {"percent": None, "etaSeconds": None}
         duration = job["duration"]
+        has_audio = job["sourceType"] == AUDIO
         rates = (
-            4 + min(100, duration * 0.018),
-            1 + duration * 0.004,
-            5 + RUNTIME_RATES[job["asr"]] * duration,
-            0 if job["raw"] else self._translation_seconds(job),
+            4,
+            4 + min(100, duration * 0.018) if has_audio else 0,
+            1 + duration * 0.004 if has_audio else 0,
+            5 + RUNTIME_RATES[job["asr"]] * duration if has_audio else 0,
+            0 if job["raw"] or job["sourceType"] == NATIVE_DUAL else self._translation_seconds(job),
             2,
         )
         stage = STAGES.index(job["stage"])
@@ -205,7 +230,7 @@ class BatchJobs:
             remaining = elapsed * (1.0 - fraction) / fraction
         else:
             remaining = max(rates[stage] - elapsed, rates[stage] * 0.18)
-            fraction = min(0.75, max(fraction, elapsed / rates[stage]))
+            fraction = min(0.75, max(fraction, elapsed / max(1, rates[stage])))
         progress = (sum(rates[:stage]) + rates[stage] * fraction) / sum(rates)
         return {"percent": min(99, round(100 * progress)),
                 "etaSeconds": max(1, round(remaining + sum(rates[stage + 1:])))}
@@ -215,21 +240,21 @@ class BatchJobs:
         return 5 + (job["duration"] or 0) * (0.65 if model.startswith("gemma") else 0.18)
 
     def _working(self, video_id, raw):
-        return self.current and self.current["id"] == video_id and self.current["raw"] == raw
+        return (video_id, raw) in self.jobs
 
     def _status(self, video_id, include_cues=False, raw=False):
-        job = self.current
-        if self._working(video_id, raw):
+        job = self.jobs.get((video_id, raw))
+        if job:
             progress = job.get("remoteProgress") or self._estimate(job)
             return {"state": "working", "stage": job["stage"], "asr": job["asr"],
                     "editor": job["editor"], "editorLabel": job["editorLabel"], "autoSave": job["autoSave"],
-                    "targetLabel": job["targetLabel"], **progress}
+                    "targetLabel": job["targetLabel"], "sourceType": job["sourceType"], **progress}
         failure_key = (video_id, raw)
         cached = self._cached(video_id, raw)
         if cached:
             status = {key: cached[key] for key in (
                 "asr", "editor", "editorLabel", "download", "downloadError", "targetLabel",
-                "elapsedMs", "timingMode",
+                "elapsedMs", "timingMode", "sourceType",
             ) if key in cached}
             if failure_key in self.failures:
                 status["regenerationError"] = self.failures[failure_key]
@@ -254,7 +279,7 @@ class BatchJobs:
             data = (self._directory(video_id, raw) / cached["file"]).read_bytes()
             artifact = {"srt": data.decode("utf-8"), "sha256": hashlib.sha256(data).hexdigest(),
                         "asr": cached["asr"], "editor": cached.get("editor", "gemma"),
-                        "title": cached.get("title", "")}
+                        "title": cached.get("title", ""), "sourceType": cached.get("sourceType", AUDIO)}
             if raw:
                 artifact.update(language=cached["language"], duration=cached["duration"])
             return artifact
@@ -281,17 +306,19 @@ class BatchJobs:
             status = self._status(video_id, raw=raw)
             if status["state"] == "working" or (status["state"] == "ready" and values.get("replace") is not True):
                 return status
-            if self.current or self.closed:
-                raise RuntimeError("另一条视频正在生成字幕，请等当前任务完成。")
+            if self.closed:
+                raise RuntimeError("本地字幕服务正在停止。")
+            if len(self.jobs) >= MAX_PENDING:
+                raise RuntimeError("已有太多任务在处理或排队，请稍后再试。")
             self.failures.pop((video_id, raw), None)
             target_label = self.studio.label if settings["target"] == "studio" else "本机"
             job = {**settings, "id": video_id, "editorLabel": editor_label, "title": title,
-                   "started": started, "stage": "download", "stageStarted": time.monotonic(),
+                   "started": started, "stage": "queued", "stageStarted": time.monotonic(),
                    "duration": duration, "fraction": 0, "targetLabel": target_label,
-                   "replace": values.get("replace") is True, "raw": raw}
-            self.current = job
-            self.worker = threading.Thread(target=self._generate, args=(job,), daemon=True)
-            self.worker.start()
+                   "replace": values.get("replace") is True, "raw": raw, "sourceType": AUDIO}
+            job["worker"] = threading.Thread(target=self._generate, args=(job,), daemon=True)
+            self.jobs[(video_id, raw)] = job
+            job["worker"].start()
             return self._status(video_id, raw=raw)
 
     def _download(self, source, entry, video_id):
@@ -334,9 +361,11 @@ class BatchJobs:
                 if raw:
                     meta = json.loads((staged / "transcript.json").read_text(encoding="utf-8"))
                     entry.update(language=meta["language"], duration=meta["duration"])
+                    job["sourceType"] = meta.get("sourceType", AUDIO)
                     read_srt(output.read_bytes(), entry["duration"], stage="transcript-cache")
                 else:
                     entry["cues"] = captions_for_overlay(output)
+                entry["sourceType"] = job["sourceType"]
                 entry["file"] = f"{video_id}.{uuid.uuid4().hex}.{suffix}.srt"
                 if job["autoSave"]:
                     self._download(output, entry, video_id)
@@ -366,7 +395,7 @@ class BatchJobs:
                     self.failures[(video_id, raw)] = failure
                     if len(self.failures) > 32:
                         self.failures.pop(next(iter(self.failures)))
-                self.process = self.current = None
+                self.jobs.pop((video_id, raw), None)
 
     def _run_remote(self, job, staged):
         target = self.studio
@@ -381,6 +410,7 @@ class BatchJobs:
 
         needs_replacement = previous["state"] == "ready" and (
             not matches(previous) or (on_studio and job["replace"]) or previous.get("regenerationError")
+            or "sourceType" not in previous
         )
         status = target.request(path, {
             "target": "local", "asr": job["asr"], "editor": remote_editor,
@@ -399,8 +429,9 @@ class BatchJobs:
                 if not matches(status):
                     raise RuntimeError(f"{target.label} 正在用另一组模型处理该视频。")
                 stage = status.get("stage")
-                if stage in STAGES:
+                if stage in (*STAGES, "queued"):
                     job["stage"] = stage if on_studio or stage != "save" else "transcribe"
+                job["sourceType"] = status.get("sourceType", AUDIO)
                 progress = {key: status.get(key) for key in ("percent", "etaSeconds")}
                 if not on_studio:
                     if progress["percent"] is not None:
@@ -426,6 +457,11 @@ class BatchJobs:
         data = srt.encode("utf-8")
         if hashlib.sha256(data).hexdigest() != artifact.get("sha256"):
             raise RuntimeError("Mac Studio 字幕文件的 SHA-256 校验失败。")
+        with self.lock:
+            source_type = artifact.get("sourceType", AUDIO)
+            if source_type not in SOURCES:
+                raise RuntimeError("Mac Studio 返回了无效的字幕来源。")
+            job["sourceType"] = source_type
         if on_studio:
             staged.mkdir()
             (staged / f"{job['id']}.en-zh.srt").write_bytes(data)
@@ -440,58 +476,101 @@ class BatchJobs:
             job.update(duration=duration, stage="translate", stageStarted=time.monotonic(), fraction=0)
             job.pop("remoteProgress", None)
         self._run(job, staged, ("--transcript", str(transcript), "--source-duration", str(duration),
-                                "--language", language))
+                                "--language", language, "--source-type", source_type))
 
-    def _run(self, job, staged, source=None):
+    def _start_process(self, job, staged, source):
+        key = (job["id"], job["raw"])
+        has_transcript = source is not None and source[0] == "--transcript"
         if source is None:
             source = ("--url", f"https://www.youtube.com/watch?v={job['id']}")
         translator = ("--asr-only",) if job["raw"] else ("--translator", job["editor"])
-        with self.lock:
-            if self.closed:
-                raise RuntimeError("本地服务已停止。")
-            process = self.process = subprocess.Popen(
-                [sys.executable, "-u", str(ROOT / "batch_srt.py"), "--report-progress",
-                 *source, "--asr", job["asr"], *translator, "--output-dir", str(staged)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", start_new_session=True,
-            )
+        asr_memory = 0 if has_transcript else ASR_MEMORY[job["asr"]]
+        editor_memory = 0 if job["raw"] or job["sourceType"] == NATIVE_DUAL else EDITOR_MEMORY.get(job["editor"], 0)
+        memory = max(1, asr_memory, editor_memory)
+        with self.slots:
+            self.waiting[key] = memory
+            job.update(stage="queued", remoteProgress=None)
+            try:
+                while not self.closed:
+                    has_slot = len(self.processes) < self.max_jobs
+                    used = sum(reserved for _, reserved in self.processes.values())
+                    fits = not self.processes or used + memory <= self.memory_budget
+                    if key == next(iter(self.waiting)) and has_slot and fits:
+                        break
+                    self.slots.wait()
+                if self.closed:
+                    raise RuntimeError("本地服务已停止。")
+                job.update(stage="translate" if has_transcript else "captions",
+                           stageStarted=time.monotonic(), fraction=0)
+                process = subprocess.Popen(
+                    [sys.executable, "-u", str(ROOT / "batch_srt.py"), "--report-progress",
+                     *source, "--asr", job["asr"], *translator, "--output-dir", str(staged)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", start_new_session=True,
+                )
+                self.processes[key] = (process, memory)
+                return process
+            finally:
+                self.waiting.pop(key, None)
+                self.slots.notify_all()
+
+    def _run(self, job, staged, source=None):
+        process = self._start_process(job, staged, source)
         failure = None
-        with process:
-            for line in process.stdout:
-                line = line.strip()
-                if line.startswith(STAGE_MARKER):
-                    stage = line.removeprefix(STAGE_MARKER)
-                    if stage in STAGES:
+        try:
+            with process:
+                for line in process.stdout:
+                    line = line.strip()
+                    if line.startswith(STAGE_MARKER):
+                        stage = line.removeprefix(STAGE_MARKER)
+                        if stage in STAGES:
+                            with self.lock:
+                                job.update(stage=stage, stageStarted=time.monotonic(), fraction=0)
+                    elif line.startswith(DURATION_MARKER):
                         with self.lock:
-                            job.update(stage=stage, stageStarted=time.monotonic(), fraction=0)
-                elif line.startswith(DURATION_MARKER):
-                    with self.lock:
-                        job["duration"] = float(line.removeprefix(DURATION_MARKER))
-                elif line.startswith(PROGRESS_MARKER) or re.match(r"^\d+%\|", line):
-                    fraction = float(line.removeprefix(PROGRESS_MARKER)) if line.startswith(PROGRESS_MARKER) else int(line.split("%", 1)[0]) / 100
-                    with self.lock:
-                        job["fraction"] = max(job["fraction"], fraction)
-                elif line:
-                    print(line, flush=True)
-                    if line.startswith(ERROR_MARKER):
-                        failure = line.removeprefix(ERROR_MARKER)
-        if process.returncode:
-            raise RuntimeError(failure or "生成失败，请查看本地字幕服务的终端输出。")
+                            job["duration"] = float(line.removeprefix(DURATION_MARKER))
+                    elif line.startswith(SOURCE_MARKER):
+                        kind = line.removeprefix(SOURCE_MARKER)
+                        if kind in SOURCES:
+                            with self.lock:
+                                job["sourceType"] = kind
+                    elif line.startswith(PROGRESS_MARKER) or re.match(r"^\d+%\|", line):
+                        fraction = float(line.removeprefix(PROGRESS_MARKER)) if line.startswith(PROGRESS_MARKER) else int(line.split("%", 1)[0]) / 100
+                        with self.lock:
+                            job["fraction"] = max(job["fraction"], fraction)
+                    elif line:
+                        sys.stdout.write(f"[{job['id']}{' 原声' if job['raw'] else ''}] {line}\n")
+                        sys.stdout.flush()
+                        if line.startswith(ERROR_MARKER):
+                            failure = line.removeprefix(ERROR_MARKER)
+            if process.returncode:
+                raise RuntimeError(failure or "生成失败，请查看本地字幕服务的终端输出。")
+        finally:
+            with self.slots:
+                self.processes.pop((job["id"], job["raw"]), None)
+                self.slots.notify_all()
 
     def close(self):
-        with self.lock:
+        with self.slots:
             self.closed = True
-            worker, process = self.worker, self.process
-            if process and process.poll() is None:
+            workers = [job["worker"] for job in self.jobs.values()]
+            processes = [process for process, _ in self.processes.values()]
+            self.slots.notify_all()
+
+        def stop(process, signum):
+            if process.poll() is None:
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    os.killpg(process.pid, signum)
                 except ProcessLookupError:
                     pass
-        if worker:
-            worker.join(timeout=3)
-        if process and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            worker.join(timeout=1)
+
+        for process in processes:
+            stop(process, signal.SIGTERM)
+        deadline = time.monotonic() + 3
+        for worker in workers:
+            worker.join(timeout=max(0, deadline - time.monotonic()))
+        for process in processes:
+            stop(process, signal.SIGKILL)
+        deadline = time.monotonic() + 1
+        for worker in workers:
+            worker.join(timeout=max(0, deadline - time.monotonic()))

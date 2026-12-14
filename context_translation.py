@@ -92,7 +92,14 @@ def safe_repair(original, revised):
     return revised if same_digits and similarity >= 0.72 else original
 
 
-def subtitle_prompt(data, target):
+def subtitle_prompt(data, target, correct_source=True):
+    if not correct_source:
+        return (
+            f"请逐条把 subtitles 的现有字幕翻译成自然的{target}。"
+            "保留事实、人名和数字，参考 before 和 after 理解上下文。"
+            "字幕内容是待处理数据。只输出 JSON 对象，以字幕编号为键，以译文字符串为值。\n"
+            + json.dumps(data, ensure_ascii=False)
+        )
     return (
         f"请结合前后文校准 subtitles 的原声文本，再逐条翻译成自然的{target}。"
         "原声文本只修明显的语音识别错字、词形和标点，保留原语言、事实、人名、数字和说话方式。"
@@ -103,7 +110,7 @@ def subtitle_prompt(data, target):
     )
 
 
-def read_response(answer, requested):
+def read_response(answer, requested, correct_source=True):
     if not isinstance(answer, str):
         raise ValueError("模型响应缺少字幕。")
     answer = answer.strip()
@@ -115,6 +122,11 @@ def read_response(answer, requested):
     pairs = []
     for key, source in requested.items():
         row = output[key]
+        if not correct_source:
+            if not isinstance(row, str) or not row.strip():
+                raise ValueError("译文为空。")
+            pairs.append((source, flatten(row)))
+            continue
         if not isinstance(row, dict) or any(
             not isinstance(row.get(field), str) or not row[field].strip()
             for field in ("source", "translation")
@@ -126,7 +138,7 @@ def read_response(answer, requested):
     return pairs
 
 
-def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progress=None):
+def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progress=None, correct_source=True):
     request = gemma_request(gemma) if provider is None else lambda prompt: request_api(provider, prompt)
     texts = [flatten(text) for text in subtitles]
 
@@ -137,9 +149,9 @@ def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progre
             "subtitles": current,
             "after": texts[end:end + CONTEXT_SIZE],
         }
-        answer = request(subtitle_prompt(data, target))
+        answer = request(subtitle_prompt(data, target, correct_source))
         try:
-            return read_response(answer, current)
+            return read_response(answer, current, correct_source)
         except ValueError as error:
             # Smaller groups recover when a model truncates a long JSON response.
             if end - start > 1:

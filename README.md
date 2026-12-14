@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.en.md)
 
-在 Apple Silicon Mac 上，为没有字幕的 YouTube 视频生成**中英双语字幕**。在 Chrome 点一次按钮，插件会提取整段音轨、转写、翻译，并按视频时间显示双语字幕。生成后默认将一份 `.en-zh.srt` 保存到 macOS 的 `~/Downloads`。
+在 Apple Silicon Mac 上，为 YouTube 视频生成**中英双语字幕**。插件先检查 YouTube 已有字幕，必要时再获取音轨并转写。字幕按视频时间显示，生成后默认将一份 `.en-zh.srt` 保存到 macOS 的 `~/Downloads`。
 
 如果视频没有 CC，或者已有的字幕缺少你需要的语种，可以用视频原声生成字幕。这个项目把沉浸式翻译 **YouTube AI 字幕**的核心流程带到本机，包括从音频生成字幕、翻译、播放器内同步显示和导出。你可以自己选择转写和翻译模型，每次生成的字幕文件也都能本地留存。 [沉浸式翻译的 YouTube AI 字幕说明](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
 
@@ -13,6 +13,8 @@
 - **一份双语 SRT**。每条字幕把英文和中文放在同一组起止时间下，校准和翻译沿用原声的时间码。浏览器同步显示，文件也可以在支持 SRT 的播放器中使用。
 - **可关闭的生成面板**。可以查看模型、处理阶段、完成百分比和预计剩余时间。任务结束后，实际耗时和该次任务使用的转写设备、转写模型、校准与翻译模型会一起显示。关闭面板后任务继续，重新打开时也能看到结果。
 - **跨 Mac 运行**。可以从 Chrome 选择本机或 Mac Studio 转写，在 Studio、本机或已配置的提供商中选择校准与翻译模型。
+- **优先使用已有字幕**。有中英两种语言时直接对齐并组合。只有中文或英文时保留已有字幕的文字和时间码，只翻译另一种语言。缺少可用字幕时走音轨转写。
+- **并行处理视频**。在多个 YouTube 标签页分别发起任务，各自查看进度和结果。计算资源不足时任务会自动排队。
 
 ## 界面示例
 
@@ -60,9 +62,15 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 {"destination": "your-user@studio-host", "label": "Mac Studio"}
 ```
 
-在「生成设置」的「计算设备」中选择本机或 Mac Studio。Studio 获取音轨并执行语音转写。校准与翻译可以选 Studio 的 Gemma 4 E4B、已安装的 Gemma 4 26B-A4B、本机 Gemma，或本机配置的 API 模型。要安装 26B，在 Studio 运行 `./setup.command gemma-26b`。
+在「生成设置」的「计算设备」中选择本机或 Mac Studio。Studio 检查已有字幕，必要时获取音轨并转写。校准与翻译可以选 Studio 的 Gemma 4 E4B、已安装的 Gemma 4 26B-A4B、本机 Gemma，或本机配置的 API 模型。要安装 26B，在 Studio 运行 `./setup.command gemma-26b`。
 
-选择 Studio 模型时，字幕经 Studio 校准和翻译后回传。选择本机或 API 模型时，Studio 仅回传带时间码的原声字幕，由控制插件的 Mac 继续处理。模型 API 密钥由配置它的 Mac 读取。结果通过 SSH 回传并校验，由控制插件的 Mac 负责播放器叠加、缓存和下载。两台服务都只监听各自的回环地址。
+选择 Studio 模型时，字幕在 Studio 上处理后回传。选择本机或 API 模型时，Studio 回传带时间码的原声字幕或可直接使用的双语字幕，由控制插件的 Mac 继续处理。模型 API 密钥由配置它的 Mac 读取。结果通过 SSH 回传并校验，由控制插件的 Mac 负责播放器叠加、缓存和下载。两台服务都只监听各自的回环地址。
+
+并行上限由执行任务的 Mac 决定。默认 24 GiB 到不足 60 GiB 的设备并行 2 路，60 GiB 及以上并行 3 路，内存较小的设备并行 1 路。可以在该机器的项目目录内创建 `.local/caption-capacity.json`，将并行上限设为 1 到 8 路，重启服务后生效。内存限制会根据所选模型保留必要的空间。
+
+```json
+{"maxJobs": 3}
+```
 
 请在本机配置实际的 SSH 账号和主机名。首次连接时通过可信渠道核对 SSH 主机密钥。运行配置、连接凭据和字幕缓存保存在各自的 Mac 上。
 
@@ -99,6 +107,6 @@ model = "REPLACE_WITH_PROVIDER_MODEL_ID"
 
 ## 适用范围
 
-插件支持常规 YouTube 观看页及中英文原声，完整音轨模式需要先取得可用音轨。服务一次处理一条完整视频。英文视频另有实时模式，使用 `whisper.cpp base.en` 和 Argos 分段生成字幕。字幕准确度取决于音质、原声和所选模型。
+插件支持常规 YouTube 观看页及中英文原声。已有字幕来源包括上传字幕和 YouTube 的原语种自动字幕。英文视频另有实时模式，使用 `whisper.cpp base.en` 和 Argos 分段生成字幕。字幕准确度取决于源字幕或音质，以及所选模型。
 
 欢迎在 GitHub **Star**、**Fork**，或通过 Issues 分享使用反馈。

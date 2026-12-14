@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · English
 
-Generate **English–Chinese AI captions** for YouTube on an Apple Silicon Mac. One click in Chrome processes the full audio track, transcribes and translates the speech, and displays both languages in sync with the player. The finished bilingual `.en-zh.srt` is saved to `~/Downloads` by default.
+Generate **English–Chinese AI captions** for YouTube on an Apple Silicon Mac. The extension checks for existing YouTube captions, transcribes the audio when needed, and displays both languages in sync with the player. The finished bilingual `.en-zh.srt` is saved to `~/Downloads` by default.
 
 Use it when a video has no captions or when the available track lacks the language you need. The project brings the core workflow of Immersive Translate’s **YouTube AI subtitles** to the Mac, including audio-to-subtitle generation, translation, timed playback, and export. You control which models process the video and keep a reusable subtitle file on disk. [Immersive Translate’s description of YouTube AI subtitle generation](https://immersivetranslate.com/en/video/auto-translate-subtitles/)
 
@@ -13,6 +13,8 @@ Use it when a video has no captions or when the available track lacks the langua
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
 - **Track a job and come back to it.** The panel shows progress and estimated time remaining. The completed result shows actual elapsed time with the speech recognition device, transcription model, and correction and translation model used for that job. Jobs continue when the popup closes.
 - **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
+- **Reuse existing captions.** Align both languages when available. Translate a single English or Chinese track while keeping its text and timing. Use speech recognition when no usable track is available.
+- **Process videos in parallel.** Start a task from each YouTube tab. Each tab shows its own progress and result, with automatic queueing when resources are busy.
 
 ## Screenshots
 
@@ -60,9 +62,15 @@ To run models on a second Mac, install the same service there, run `./setup.comm
 {"destination": "your-user@studio-host", "label": "Mac Studio"}
 ```
 
-Choose the execution device under **生成设置** (Generation settings). Mac Studio fetches the audio and runs the selected transcription model. Choose Studio Gemma 4 E4B, Studio Gemma 4 26B-A4B if installed, the controlling Mac's Gemma, or a provider configured on the controlling Mac for correction and translation. To add the 26B model, run `./setup.command gemma-26b` on the Studio.
+Choose the execution device under **生成设置** (Generation settings). Mac Studio checks existing captions and runs the selected transcription model when needed. Choose Studio Gemma 4 E4B, Studio Gemma 4 26B-A4B if installed, the controlling Mac's Gemma, or a provider configured on the controlling Mac for correction and translation. To add the 26B model, run `./setup.command gemma-26b` on the Studio.
 
-With a Studio editor, the finished captions return over SSH. With a local or API editor, the original timestamped transcript returns over SSH for the next stage. API credentials are read on the Mac where they were configured. The controlling Mac verifies the returned file and handles playback, caching, and export. Each service listens on its own loopback address.
+With a Studio editor, the finished captions return over SSH. With a local or API editor, the Studio returns a timestamped source or a ready-to-use bilingual track. API credentials are read on the Mac where they were configured. The controlling Mac verifies the returned file and handles playback, caching, and export. Each service listens on its own loopback address.
+
+Concurrent jobs are limited by the Mac executing them. The default is two jobs from 24 GiB to under 60 GiB, three jobs at 60 GiB or more, and one job on smaller Macs. To change the ceiling, create `.local/caption-capacity.json` in that Mac's project, set a value from 1 to 8, and restart the service. Model memory limits continue to apply.
+
+```json
+{"maxJobs": 3}
+```
 
 Set the actual SSH account and host name on your own Mac. Verify the SSH host key through a trusted channel before the first connection. Runtime configuration, credentials, and caption caches stay on their respective Macs.
 
@@ -79,6 +87,6 @@ Use `--url` for a single YouTube video link. Use `--language en` or `--language 
 
 ## Scope
 
-The extension supports regular YouTube watch pages and English or Chinese speech. Full-track generation needs a retrievable audio stream and processes one video at a time. English videos also have an optional live mode using `whisper.cpp base.en` and Argos. Caption quality depends on the source audio and the selected models.
+The extension supports regular YouTube watch pages and English or Chinese speech. Existing captions can include uploaded tracks and YouTube's original-language automatic captions. English videos also have an optional live mode using `whisper.cpp base.en` and Argos. Caption quality depends on the original captions or audio and the selected models.
 
 Stars, forks, and feedback through GitHub Issues are welcome.

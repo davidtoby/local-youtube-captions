@@ -143,7 +143,7 @@ select {
 .save-option { display: flex; align-items: center; gap: 4px; font-size: 11px; }
 .save-option input { accent-color: #195c47; }
 #defaults { font-size: 11px; min-height: 28px; }
-#model-destination, #settings-note, .appearance-hint, #appearance-note {
+#model-destination, #settings-note, #capacity, .appearance-hint, #appearance-note {
   color: #58655d; font-size: 11px; margin-top: 6px; overflow-wrap: anywhere;
 }
 .appearance-row {
