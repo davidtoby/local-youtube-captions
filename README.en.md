@@ -81,7 +81,7 @@ Drag a visible caption inside the player to reposition it. In **字幕外观** (
 
 After installing the models, run `./install-autostart.command` from the project directory on each Mac that runs the service. It installs startup and recovery entries for the current user and writes to `.local/autostart.log`. A FileVault-protected Mac needs its startup disk unlocked first.
 
-For subtitle timing issues, check `.local/autostart.log` on the Mac that ran the job. Search for `srt_invalid_timing` and `qwen_srt_timing_repair` to find the stage, cue number, timecodes, and audio duration for a failure or repair.
+For subtitle timing issues, check `.local/autostart.log` on the Mac that ran the job. Search for `srt_invalid_timing` for validation failures, `qwen_srt_timing_repair` for bounded extensions of zero-duration cues, or `qwen_srt_timing_merge` for merges with the next cue at the same start time. These events include the stage, cue number, timecodes, and audio duration.
 
 To run models on a second Mac, install the same service there, run `./setup.command full turbo qwen`, and verify noninteractive SSH access. On the Mac that controls the extension, create `.local/caption-executor.json`, then restart the local service and reload the extension.
 

@@ -81,7 +81,7 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 在每台运行服务的 Mac 上，先完成模型安装，再在项目目录运行 `./install-autostart.command`。它安装当前用户的开机启动和恢复规则，日志在 `.local/autostart.log`。启用了 FileVault 的 Mac 需要先解锁启动磁盘。
 
-遇到字幕时间轴问题时，在实际计算的机器上查看 `.local/autostart.log`。搜索 `srt_invalid_timing` 和 `qwen_srt_timing_repair` 可以定位失败或修正的条目。日志会记录阶段、条目编号、时间码和音轨时长。
+遇到字幕时间轴问题时，在实际计算的机器上查看 `.local/autostart.log`。搜索 `srt_invalid_timing` 可定位校验失败，`qwen_srt_timing_repair` 记录零时长补时，`qwen_srt_timing_merge` 记录与下一条共用起点时的合并。日志会记录阶段、条目编号、时间码和音轨时长。
 
 若要从当前 Mac 使用另一台 Mac 的模型，请先在远端安装同一版本的服务，用 `./setup.command full turbo qwen` 准备模型，并验证自己的 SSH 配置可以非交互登录远端。在控制插件的 Mac 上创建 `.local/caption-executor.json`，重启本地服务并重新加载扩展。
 

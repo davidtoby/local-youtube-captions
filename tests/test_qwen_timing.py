@@ -11,7 +11,7 @@ from transcribe_qwen import main
 
 
 class QwenTimingTest(unittest.TestCase):
-    def run_transcription(self, words, text):
+    def run_transcription(self, words, text, language="Chinese"):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
             audio = directory / "audio.wav"
@@ -21,7 +21,7 @@ class QwenTimingTest(unittest.TestCase):
             result = SimpleNamespace(
                 segments=[{"text": value, "start": start, "end": end}
                           for value, start, end in words],
-                text=text, language="Chinese", truncated=False,
+                text=text, language=language, truncated=False,
             )
             with (
                 patch("transcribe_qwen.transcribe", return_value=result),
@@ -46,10 +46,28 @@ class QwenTimingTest(unittest.TestCase):
         self.assertIn('"event":"qwen_srt_timing_repair"', log)
         self.assertNotIn("中间一句", log)
 
-    def test_zero_length_cue_without_a_free_gap_is_not_retimed(self):
+    def test_zero_length_cue_sharing_next_start_keeps_the_next_interval(self):
         text, log = self.run_transcription(
             [("上一句", 0.4, 1.1), ("中间一句", 1.18, 1.18), ("下一句", 1.18, 3.1)],
             "上一句。中间一句。下一句。",
         )
-        self.assertIn("00:00:01,180 --> 00:00:01,180\n中间一句。", text)
+        self.assertEqual(
+            text,
+            "1\n00:00:00,400 --> 00:00:01,100\n上一句。\n\n"
+            "2\n00:00:01,180 --> 00:00:03,100\n中间一句。下一句。\n\n",
+        )
+        self.assertIn('"event":"qwen_srt_timing_merge"', log)
         self.assertNotIn("qwen_srt_timing_repair", log)
+        self.assertNotIn("中间一句", log)
+
+    def test_consecutive_zero_length_cues_keep_their_text_in_order(self):
+        text, _ = self.run_transcription(
+            [("First", 0.5, 0.5), ("Second", 0.5, 0.5), ("Third", 0.5, 1.4)],
+            "First. Second. Third.", language="English",
+        )
+        self.assertEqual(text, "1\n00:00:00,500 --> 00:00:01,400\nFirst. Second. Third.\n\n")
+
+    def test_no_usable_interval_leaves_the_cue_for_strict_validation(self):
+        text, log = self.run_transcription([("没有区间", 4.0, 4.0)], "没有区间。")
+        self.assertIn("00:00:04,000 --> 00:00:04,000\n没有区间。", text)
+        self.assertEqual(log, "")

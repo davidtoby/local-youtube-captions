@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Local YouTube Captions · 本地 AI 字幕",
   "description": "在 Mac 上用 Whisper Large v3 生成 YouTube 中英双语字幕，并缓存到本地。",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvFjKP+Q0hAUhaUTgkDyoleTWPxxqlf1o9PTQf/v1ZE2F2h6Hr6kCMPtJVEv19D3g69QXoOeTF3Dt2ZXW6wMoxTSI6neUzEK4W+k4QkOl0/DdKjxt2WO5Xin9c/evySs+UAOve0ETkQfvXVQjs1vvYqlezRfEwG5KFqdbuu2XK3koJSUiae6QGX6lwC9Yf89myYdcZDuuVqudejhr6jCdXAsZXM81wLthP1OK170B8MX0BNttat+OhILzxKqyqGQ7iTEn8omAoQS3cAIHmsAhNrCQg+q7KfMyXfqRFHPrJI5GvTKmdzMgpTnyGAQxjeroXM7rgnbqOxeK/IFY3OW+1QIDAQAB",
   "permissions": [
