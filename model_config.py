@@ -26,6 +26,12 @@ ASR_NAMES = {
     "qwen-1.7b": "Qwen3-ASR 1.7B · MLX 8-bit",
 }
 DEFAULTS = {"asr": "large-v3", "editor": "gemma"}
+PROVIDER_URL_FIELDS = {
+    "openai_chat_completions": "chat_completions_url",
+    "openai_responses": "responses_url",
+    "anthropic_messages": "messages_url",
+    "ollama_chat": "chat_url",
+}
 
 
 def cached_snapshot(repo):
@@ -76,14 +82,12 @@ def providers(path=None):
         if not isinstance(entry, dict) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", key):
             continue
         api = entry.get("api_type")
-        if api == "openai_chat_completions":
-            endpoint = entry.get("chat_completions_url")
-            if not isinstance(entry.get("api_key"), str) or not entry["api_key"]:
-                continue
-        elif api == "ollama_chat":
-            endpoint = entry.get("chat_url")
-        else:
+        if not isinstance(api, str) or api not in PROVIDER_URL_FIELDS:
             continue
+        token = entry.get("api_key", "")
+        if not isinstance(token, str) or (api != "ollama_chat" and not token.strip()):
+            continue
+        endpoint = entry.get(PROVIDER_URL_FIELDS[api])
         if not isinstance(endpoint, str) or not isinstance(entry.get("model"), str):
             continue
         url = urlsplit(endpoint)
@@ -92,6 +96,6 @@ def providers(path=None):
         usable[f"api:{key}"] = {
             "api_type": api, "endpoint": endpoint, "model": entry["model"],
             "label": str(entry.get("display_name") or entry["model"]),
-            "host": url.hostname, "key": entry.get("api_key") or "",
+            "host": url.hostname, "key": token,
         }
     return usable

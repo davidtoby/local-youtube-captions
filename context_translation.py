@@ -17,10 +17,12 @@ from studio import Studio, StudioError
 BATCH_SIZE = 8
 CONTEXT_SIZE = 3
 OLLAMA_MAX_TOKENS = 2048
+API_MAX_TOKENS = 2800
 
 
 class TranslationTruncated(RuntimeError):
-    pass
+    def __init__(self, max_tokens):
+        self.max_tokens = max_tokens
 
 
 def local_gemma(explicit_path=None, *, model="gemma"):
@@ -70,18 +72,36 @@ def ollama_content(data):
     if not isinstance(data, dict):
         raise ValueError
     if data.get("done_reason") == "length":
-        raise TranslationTruncated
+        raise TranslationTruncated(OLLAMA_MAX_TOKENS)
     content = data["message"]["content"]
     if not isinstance(content, str):
         raise ValueError
     return content
 
 
+def api_content(api, data):
+    if api == "ollama_chat":
+        return ollama_content(data)
+    if api == "anthropic_messages":
+        if data.get("stop_reason") == "max_tokens":
+            raise TranslationTruncated(API_MAX_TOKENS)
+        return "".join(part["text"] for part in data["content"] if part["type"] == "text")
+    if api == "openai_responses":
+        if data.get("status") == "incomplete" and data["incomplete_details"]["reason"] == "max_output_tokens":
+            raise TranslationTruncated(API_MAX_TOKENS)
+        return "".join(part["text"] for item in data["output"] if item["type"] == "message"
+                       for part in item["content"] if part["type"] == "output_text")
+    return data["choices"][0]["message"]["content"]
+
+
 def request_api(provider, prompt):
+    api = provider["api_type"]
     messages = [{"role": "user", "content": prompt}]
     body = {"model": provider["model"], "messages": messages}
-    ollama = provider["api_type"] == "ollama_chat"
-    if ollama:
+    headers = {"Content-Type": "application/json"}
+    if provider["key"]:
+        headers["Authorization"] = "Bearer " + provider["key"]
+    if api == "ollama_chat":
         body.update(stream=False, think=False, format="json",
                     options={"temperature": 0, "num_predict": OLLAMA_MAX_TOKENS})
         studio = studio_ollama(provider)
@@ -92,20 +112,26 @@ def request_api(provider, prompt):
                 raise RuntimeError(f"{provider['label']} 校准与翻译失败：{error}") from None
             except (KeyError, TypeError, ValueError):
                 raise RuntimeError(f"{provider['label']} 的 Ollama 回复格式异常。") from None
+    elif api == "anthropic_messages":
+        body.update(max_tokens=API_MAX_TOKENS, temperature=0)
+        headers.pop("Authorization", None)
+        headers.update({"x-api-key": provider["key"], "anthropic-version": "2023-06-01"})
+    elif api == "openai_responses":
+        body = {"model": provider["model"], "input": prompt, "max_output_tokens": API_MAX_TOKENS,
+                "reasoning": {"effort": "low"}, "store": False}
     else:
-        body.update(max_tokens=2800, temperature=0)
+        body.update(max_tokens=API_MAX_TOKENS, temperature=0)
         if provider["host"] == "api.deepseek.com":
             body.update(response_format={"type": "json_object"}, thinking={"type": "disabled"})
-    headers = {"Content-Type": "application/json"}
-    if provider["key"]:
-        headers["Authorization"] = "Bearer " + provider["key"]
     request = urllib.request.Request(
         provider["endpoint"], data=json.dumps(body).encode(), headers=headers, method="POST"
     )
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=90) as response:
             data = json.load(response)
-        content = ollama_content(data) if ollama else data["choices"][0]["message"]["content"]
+        if not isinstance(data, dict):
+            raise ValueError
+        content = api_content(api, data)
         if not isinstance(content, str):
             raise ValueError
         return content
@@ -215,7 +241,7 @@ def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progre
             truncated = isinstance(error, TranslationTruncated)
             if truncated:
                 print(json.dumps({"event": "translation_output_limit", "first_cue": start + 1,
-                                  "last_cue": end, "max_tokens": OLLAMA_MAX_TOKENS,
+                                  "last_cue": end, "max_tokens": error.max_tokens,
                                   "split": end - start > 1}), file=sys.stderr, flush=True)
             if end - start > 1:
                 mid = (start + end) // 2

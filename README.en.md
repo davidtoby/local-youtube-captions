@@ -107,6 +107,19 @@ Concurrent jobs are limited by the Mac executing them. The default is two jobs f
 
 Set the actual SSH account and host name on your own Mac. Verify the SSH host key through a trusted channel before the first connection. Runtime configuration, credentials, and caption caches stay on their respective Macs.
 
+## Translation API configuration
+
+In `~/.key/LLM-API-Key.token`, give each model its own `[providers.<id>]` table with `display_name`, `api_type`, `model`, the full request URL, and the provider's `api_key` if required. Use letters, digits, hyphens, and underscores in the table ID. Copy the provider's full model ID into `model`, including any periods.
+
+| Protocol | `api_type` | Full request URL field |
+| --- | --- | --- |
+| OpenAI Chat Completions | `openai_chat_completions` | `chat_completions_url` |
+| OpenAI Responses | `openai_responses` | `responses_url` |
+| Anthropic Messages | `anthropic_messages` | `messages_url` |
+| Ollama Chat | `ollama_chat` | `chat_url` |
+
+Gateway credentials also need permission for the requested model and client. If the model appears in the gateway's list, verify inference with a short text request.
+
 ## Command line and benchmark
 
 To process a local video and write a single bilingual SRT into a new directory:

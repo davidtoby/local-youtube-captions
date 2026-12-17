@@ -121,7 +121,16 @@ chat_completions_url = "https://api.deepseek.com/chat/completions"
 model = "REPLACE_WITH_PROVIDER_MODEL_ID"
 ```
 
-也可配置其他 OpenAI Chat Completions 兼容服务。Ollama 使用 `api_type = "ollama_chat"` 和 `chat_url`。
+按供应商和令牌分组支持的协议填写 `api_type` 和对应的完整请求 URL。每个模型使用独立的 `[providers.<id>]` 表。表 ID 可以使用字母、数字、连字符和下划线。模型 ID 原样填写到 `model`，其中可以包含小数点。
+
+| 接口协议 | `api_type` | 填写完整 URL 的字段 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `openai_chat_completions` | `chat_completions_url` |
+| OpenAI Responses | `openai_responses` | `responses_url` |
+| Anthropic Messages | `anthropic_messages` | `messages_url` |
+| Ollama Chat | `ollama_chat` | `chat_url` |
+
+使用第三方中转服务时，令牌还需要允许所选模型和客户端。模型出现在清单中后，可用一条短文本推理请求验证实际调用权限。
 
 如果一个无需 API 密钥的 Ollama HTTPS 配置使用 `/api/chat`，且 URL 主机名与已配置的 Studio SSH 主机相同，插件会通过 SSH 访问 Studio 的回环 Ollama 服务。其他 HTTPS 配置继续校验证书。
 
