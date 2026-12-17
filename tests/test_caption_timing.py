@@ -122,3 +122,36 @@ class CaptionTimingTest(unittest.TestCase):
         breakdown = state["timingBreakdown"]
         self.assertEqual((breakdown["studioQueueMs"], breakdown["transcribeMs"], breakdown["translateMs"]), (5, 42, 19))
         self.assertEqual(sum(breakdown.values()), state["elapsedMs"])
+
+    def test_failed_job_reports_submitted_editor_after_default_changes(self):
+        failed_settings = {"target": "local", "asr": "qwen-0.6b", "editor": "api:example", "autoSave": False}
+
+        def failed_translation(job, staged):
+            job["stage"] = "translate"
+            raise RuntimeError("Example failed")
+
+        def submit_failure(replace=False):
+            with (
+                patch.object(self.jobs, "_selection", return_value=(failed_settings, "Example API")),
+                patch.object(self.jobs, "_run", side_effect=failed_translation),
+            ):
+                self.jobs.start(VIDEO, {"replace": replace})
+                with self.jobs.lock:
+                    job = self.jobs.jobs.get((VIDEO, False))
+                if job:
+                    job["worker"].join(5)
+
+        submit_failure()
+        failure = {"editor": "api:example", "editorLabel": "Example API", "asr": "qwen-0.6b",
+                   "targetLabel": "本机", "stage": "translate", "sourceType": "audio", "error": "Example failed"}
+        self.assertEqual(self.jobs.status(VIDEO), {"state": "failed", **failure})
+
+        self.fixture_worker({"translateMs": 19})
+        with patch("batch_jobs.ROOT", self.folder):
+            self.start("local", "gemma")
+        submit_failure(replace=True)
+        status = self.jobs.status(VIDEO)
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["editor"], "gemma")
+        self.assertEqual(status["regenerationError"], "Example failed")
+        self.assertEqual(status["regenerationFailure"], failure)

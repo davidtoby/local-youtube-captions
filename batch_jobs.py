@@ -275,19 +275,21 @@ class BatchJobs:
                     "editor": job["editor"], "editorLabel": job["editorLabel"], "autoSave": job["autoSave"],
                     "targetLabel": job["targetLabel"], "sourceType": job["sourceType"], **progress}
         failure_key = (video_id, raw)
+        failure = self.failures.get(failure_key)
         cached = self._cached(video_id, raw)
         if cached:
             status = {key: cached[key] for key in (
                 "asr", "editor", "editorLabel", "download", "downloadError", "targetLabel",
                 "elapsedMs", "timingMode", "sourceType", "timingBreakdown", "transcriptReused", *PHASE_TIMING_KEYS,
             ) if key in cached}
-            if failure_key in self.failures:
-                status["regenerationError"] = self.failures[failure_key]
+            if failure:
+                status["regenerationError"] = failure["error"]
+                status["regenerationFailure"] = failure
             if include_cues and not raw:
                 status["cues"] = cached["cues"]
             return {"state": "ready", **status}
-        if failure_key in self.failures:
-            return {"state": "failed", "error": self.failures[failure_key]}
+        if failure:
+            return {"state": "failed", **failure}
         return {"state": "idle"}
 
     def status(self, video_id, include_cues=False, raw=False):
@@ -430,7 +432,11 @@ class BatchJobs:
         finally:
             with self.lock:
                 if failure:
-                    self.failures[(video_id, raw)] = failure
+                    self.failures[(video_id, raw)] = {
+                        **{key: job[key] for key in ("stage", "asr", "editor", "editorLabel",
+                                                     "targetLabel", "sourceType")},
+                        "error": failure,
+                    }
                     if len(self.failures) > 32:
                         self.failures.pop(next(iter(self.failures)))
                 self.jobs.pop((video_id, raw), None)

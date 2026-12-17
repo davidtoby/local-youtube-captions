@@ -85,6 +85,8 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 遇到 Mac Studio Qwen4 翻译问题时，面板会区分 SSH 会话异常、远端字幕服务不可达和 Ollama 请求超时。每批 Ollama 翻译最多生成 2,048 个 token，模型报告截断时会缩小批次重试。启用自启动的情况下，在发起翻译请求的 Mac 的 `.local/autostart.log` 搜索 `translation_output_limit`，可以看到受影响的字幕编号和是否拆批。
 
+生成失败时，面板显示该次任务实际使用的设备和模型。更改下拉框只影响下一次提交。翻译 API 错误会分别显示请求超时、连接中断、HTTP 状态码或回复格式异常。
+
 若要从当前 Mac 使用另一台 Mac 的模型，请先在远端安装同一版本的服务，用 `./setup.command full turbo qwen` 准备模型，并验证自己的 SSH 配置可以非交互登录远端。在控制插件的 Mac 上创建 `.local/caption-executor.json`，重启本地服务并重新加载扩展。
 
 ```json

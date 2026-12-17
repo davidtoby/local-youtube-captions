@@ -217,10 +217,13 @@ function render() {
   const ready = job?.state === "ready";
   const working = job?.state === "working";
   const selectedEditor = configuration?.editors.find((item) => item.id === editor.value);
+  const failedEditor = job?.regenerationFailure?.editorLabel;
+  const regenerationError = job?.regenerationError && (failedEditor
+    ? `用 ${failedEditor} 重新生成失败。 ${job.regenerationError}` : job.regenerationError);
   connection.textContent = online ? "本地服务已连接" : job ? "本地服务不可用" : available ? "检查连接" : "YouTube";
   connection.dataset.state = online ? "online" : job ? "offline" : "checking";
   video.textContent = available ? (state.title || "当前 YouTube 视频") : "请打开一个 YouTube 视频观看页。";
-  error.textContent = message || job?.regenerationError || "";
+  error.textContent = message || regenerationError || "";
   error.hidden = !error.textContent;
   jobCard.hidden = actions.hidden = !available;
   renderTiming(job);
@@ -247,9 +250,12 @@ function render() {
 
   if (!available) return;
   const native = nativeSource(job);
-  const asrName = native || configuration?.asrs.find((item) => item.id === (job.asr || asr.value))?.label;
-  const editorName = job.sourceType === "native-bilingual" ? "直接使用现有字幕" : job.editorLabel || selectedEditor?.label;
-  const device = job.targetLabel || configuration?.targets.find((item) => item.id === target.value)?.label;
+  const idle = job.state === "idle";
+  const asrId = idle ? asr.value : job.asr;
+  const asrName = native || (asrId && (configuration?.asrs.find((item) => item.id === asrId)?.label || asrId));
+  const editorName = job.sourceType === "native-bilingual" ? "直接使用现有字幕"
+    : idle ? selectedEditor?.label : job.editorLabel;
+  const device = idle ? configuration?.targets.find((item) => item.id === target.value)?.label : job.targetLabel;
   model.textContent = [device, asrName, editorName].filter(Boolean).join("  ·  ");
   model.hidden = ready || !model.textContent;
 

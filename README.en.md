@@ -85,6 +85,8 @@ For subtitle timing issues, check `.local/autostart.log` on the Mac that ran the
 
 For Mac Studio Qwen4 translation failures, the panel distinguishes SSH session failures, an unreachable remote caption service, and Ollama request timeouts. Each Ollama translation batch can generate up to 2,048 tokens. If the model reports truncation, the service retries with smaller batches. With autostart enabled, search for `translation_output_limit` in `.local/autostart.log` on the Mac that sent the translation request to see the affected cue numbers and whether the batch was split.
 
+When generation fails, the panel shows the device and models used for that attempt. Changes to the drop-down selections apply to the next submission. Translation API errors distinguish request timeouts, interrupted connections, HTTP status codes, and invalid response formats.
+
 To run models on a second Mac, install the same service there, run `./setup.command full turbo qwen`, and verify noninteractive SSH access. On the Mac that controls the extension, create `.local/caption-executor.json`, then restart the local service and reload the extension.
 
 ```json

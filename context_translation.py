@@ -1,6 +1,7 @@
 """Calibrate and translate subtitle text with fixed cue IDs and neighboring context."""
 
 import difflib
+import http.client
 import importlib.util
 import json
 import re
@@ -104,15 +105,24 @@ def request_api(provider, prompt):
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=90) as response:
             data = json.load(response)
-        return ollama_content(data) if ollama else data["choices"][0]["message"]["content"]
+        content = ollama_content(data) if ollama else data["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            raise ValueError
+        return content
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"{provider['label']} 请求失败（HTTP {error.code}）。") from None
     except urllib.error.URLError as error:
         if isinstance(error.reason, ssl.SSLCertVerificationError):
             raise RuntimeError(f"{provider['label']} 的 HTTPS 证书校验失败。") from None
+        if isinstance(error.reason, TimeoutError):
+            raise RuntimeError(f"{provider['label']} 的翻译 API 请求超时。") from None
         raise RuntimeError(f"{provider['label']} 暂时无法连接。") from None
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
-        raise RuntimeError(f"{provider['label']} 暂时无法连接或返回格式异常。") from None
+    except TimeoutError:
+        raise RuntimeError(f"{provider['label']} 的翻译 API 请求超时。") from None
+    except (OSError, http.client.HTTPException):
+        raise RuntimeError(f"{provider['label']} 的翻译 API 连接中断。") from None
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise RuntimeError(f"{provider['label']} 的翻译 API 返回格式异常。") from None
 
 
 def gemma_request(model_path):
