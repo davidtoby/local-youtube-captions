@@ -16,8 +16,10 @@ Paths relative to the project refer to its checkout on the Mac running the servi
 ## How captions move
 
 1. The extension checks the local bilingual cache first. A cache hit loads subtitles by video ID and can be exported again.
-2. A new job first checks for existing YouTube captions. It combines usable English and Chinese tracks, or translates the missing language when only one track is available. It downloads audio when no usable captions are available.
-3. With Mac Studio selected, Studio downloads and transcribes the track. It can return a timestamped source transcript for translation on the controlling Mac or return completed bilingual captions. The Mac running Chrome saves the bilingual playback cache and optional exported copy.
+2. A new job first checks for existing YouTube captions and fills any missing English or Chinese lines cue by cue. It downloads audio when no usable captions are available.
+3. With Mac Studio selected, Studio checks the caption source and transcribes the audio if needed. It can return timestamped captions for translation on the controlling Mac or return completed bilingual captions. The Mac running Chrome saves the playback cache and exports a complete bilingual SRT to `~/Downloads/` by default.
+
+Captions cached before the upgrade with missing English or Chinese lines need to be regenerated. Open the video and click **生成双语字幕** (Generate bilingual captions) to fill the gaps and export the new SRT.
 
 Deleting an export in `~/Downloads/` leaves the playback cache available. To clear the subtitles for a video, remove that video's cache directory on the relevant Mac. Direct command-line use of `batch-srt.command` writes the finished subtitles to its `--output-dir`.
 

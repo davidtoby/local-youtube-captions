@@ -17,8 +17,9 @@ FORMAT_ORDER = ("json3", "vtt", "srt")
 CHINESE_CODES = {"zh", "cmn", "yue"}
 NATIVE_SINGLE = "native-single"
 NATIVE_DUAL = "native-bilingual"
+NATIVE_PARTIAL = "native-partial"
 AUDIO = "audio"
-SOURCES = (AUDIO, NATIVE_SINGLE, NATIVE_DUAL)
+SOURCES = (AUDIO, NATIVE_SINGLE, NATIVE_DUAL, NATIVE_PARTIAL)
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,29 @@ def _looks_bilingual(cues):
     return count > 0 and count * 2 >= len(cues)
 
 
+def _native_text(en, zh):
+    if en and zh:
+        return f"{en}\n{zh}"
+    # Keep the source language explicit when a raw SRT crosses machines.
+    return f"<lang en>{en}</lang>" if en else f"<lang zh>{zh}</lang>"
+
+
+def native_languages(text):
+    lines = text.splitlines()
+    if len(lines) == 2:
+        return tuple(lines)
+    tagged = re.fullmatch(r"<lang (en|zh)>(.+)</lang>", text)
+    if tagged:
+        language, line = tagged.groups()
+        return (line, "") if language == "en" else ("", line)
+    # v0.5.7 raw SRTs did not tag the language at gaps between tracks.
+    return ("", text) if HAN.search(text) else (text, "")
+
+
+def native_pair_source(cues):
+    return NATIVE_PARTIAL if any(not all(native_languages(cue.text)) for cue in cues) else NATIVE_DUAL
+
+
 def align_tracks(english, chinese):
     """Use both native time axes and keep whichever track exists in each interval."""
     edges = {}
@@ -131,9 +155,9 @@ def align_tracks(english, chinese):
             else:
                 active[lang][index] = " ".join(text.split())
         lines = [" ".join(dict.fromkeys(track.values())) for track in active]
-        text = "\n".join(line for line in lines if line)
-        if not text:
+        if not any(lines):
             continue
+        text = _native_text(*lines)
         if cues and cues[-1].text == text and cues[-1].end_ms == begin:
             cues[-1] = TimedText(cues[-1].start_ms, end, text)
         else:
@@ -199,15 +223,15 @@ def choose_captions(info, fetch=fetch_track):
         label = formats[0].get("name", "") if formats else ""
         if ("en" in pieces and pieces & CHINESE_CODES) or re.search(r"bilingual|双语|雙語|中英", label or "", re.I):
             cues = fetch(formats, headers, duration)
-            if _looks_bilingual(cues):
-                return _dual_from_track(cues, duration)
+            if cues:
+                return _dual_from_track(cues, duration, _language(key))
     for language in ("en", "zh"):
         keys = sorted((key for key in manual if _language(key) == language), key=lambda key: _rank(language, key))
         for key in keys[:2]:
             cues = fetch(manual[key], headers, duration)
             if cues:
                 if _looks_bilingual(cues):
-                    return _dual_from_track(cues, duration)
+                    return _dual_from_track(cues, duration, language)
                 found[language] = cues
                 break
     if len(found) < 2:
@@ -223,7 +247,7 @@ def choose_captions(info, fetch=fetch_track):
                         break
     if len(found) == 2:
         cues = align_tracks(found["en"], found["zh"])
-        return NativeCaptions(cues, "en", max(duration or 0, cues[-1].end_ms / 1000), NATIVE_DUAL)
+        return NativeCaptions(cues, "en", max(duration or 0, cues[-1].end_ms / 1000), native_pair_source(cues))
     if found:
         language, cues = next(iter(found.items()))
         # Keep source text and timing independent of the translation model.
@@ -232,13 +256,16 @@ def choose_captions(info, fetch=fetch_track):
     return None
 
 
-def _dual_from_track(cues, duration):
+def _dual_from_track(cues, duration, language):
     aligned = []
     for cue in cues:
         en, zh = _paired(cue.text)
-        text = "\n".join(part for part in (en, zh) if part) or " ".join(cue.text.split())
-        aligned.append(TimedText(cue.start_ms, cue.end_ms, text))
-    return NativeCaptions(aligned, "en", max(duration or 0, max(c.end_ms for c in aligned) / 1000), NATIVE_DUAL)
+        if not (en or zh):
+            line = " ".join(cue.text.split())
+            en, zh = ("", line) if language == "zh" else (line, "")
+        aligned.append(TimedText(cue.start_ms, cue.end_ms, _native_text(en, zh)))
+    return NativeCaptions(aligned, "en", max(duration or 0, max(c.end_ms for c in aligned) / 1000),
+                          native_pair_source(aligned))
 
 
 def youtube_captions(url):

@@ -2,12 +2,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import batch_srt
 from batch_srt import read_srt
 from youtube_captions import (
-    AUDIO, NATIVE_DUAL, NATIVE_SINGLE, NativeCaptions, TimedText,
+    AUDIO, NATIVE_DUAL, NATIVE_PARTIAL, NATIVE_SINGLE, NativeCaptions, TimedText,
     choose_captions, parse_track,
 )
 
@@ -20,11 +20,11 @@ class NativeCaptionTest(unittest.TestCase):
             "chinese": [TimedText(1000, 3000, "中文。")],
         }
         result = choose_captions(info, lambda items, *_: tracks[items[0]["name"]])
-        self.assertEqual(result.source, NATIVE_DUAL)
+        self.assertEqual(result.source, NATIVE_PARTIAL)
         self.assertEqual(result.cues, [
-            TimedText(500, 1000, "English."),
+            TimedText(500, 1000, "<lang en>English.</lang>"),
             TimedText(1000, 3000, "English.\n中文。"),
-            TimedText(3000, 4000, "English."),
+            TimedText(3000, 4000, "<lang en>English.</lang>"),
         ])
 
     def test_recognizes_an_embedded_bilingual_track(self):
@@ -34,6 +34,18 @@ class NativeCaptionTest(unittest.TestCase):
         ])
         self.assertEqual(result.source, NATIVE_DUAL)
         self.assertEqual(result.cues[0].text, "English captions.\n中文字幕。")
+
+    def test_declared_bilingual_track_can_have_most_cues_missing_one_language(self):
+        info = {"subtitles": {"zh-en": [{"name": "中英双语"}]}}
+        result = choose_captions(info, lambda *_: [
+            TimedText(0, 1000, "原文。"),
+            TimedText(1000, 2000, "中文字幕。\nEnglish captions."),
+            TimedText(2000, 3000, "One language."),
+        ])
+        self.assertEqual(result.source, NATIVE_PARTIAL)
+        self.assertEqual([cue.text for cue in result.cues], [
+            "<lang zh>原文。</lang>", "English captions.\n中文字幕。", "<lang en>One language.</lang>",
+        ])
 
     def test_excludes_translated_automatic_track_and_uses_original(self):
         info = {"automatic_captions": {"en-orig": [{"name": "original"}], "zh-CN": [{"name": "auto-translated"}]}}
@@ -73,6 +85,7 @@ class NativeCaptionTest(unittest.TestCase):
             patch("batch_srt.youtube_captions", return_value=native),
             patch("batch_srt.download_audio") as download,
             patch("batch_srt.local_gemma", return_value="mock-model"),
+            patch("batch_srt.gemma_request"),
             patch("batch_srt.polish_and_translate", return_value=[("原始字幕。", "Original captions.")]) as translate,
             patch("sys.argv", ["batch_srt", "--url", "https://www.youtube.com/watch?v=testdemo123",
                               "--output-dir", str(Path(root) / "out")]),
@@ -83,6 +96,61 @@ class NativeCaptionTest(unittest.TestCase):
             cues = read_srt((Path(root) / "out/testdemo123.en-zh.srt").read_bytes(), 3)
             self.assertEqual((cues[0].start, cues[0].end), ("00:00:00,500", "00:00:02,500"))
             self.assertEqual(cues[0].text, "Original captions.\n原始字幕。")
+
+    def test_mixed_tracks_fill_both_directions_and_preserve_languages_through_studio_raw_srt(self):
+        info = {"duration": 5, "subtitles": {"en": [{"name": "English"}], "zh": [{"name": "Chinese"}]}}
+        tracks = {
+            "English": [TimedText(0, 3000, "English.")],
+            "Chinese": [TimedText(1000, 3000, "原生中文。"), TimedText(3000, 4000, "2026")],
+        }
+        native = choose_captions(info, lambda items, *_: tracks[items[0]["name"]])
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("batch_srt.youtube_captions", return_value=native),
+            patch("batch_srt.download_audio") as download,
+            patch("batch_srt.local_gemma", return_value="mock-model"),
+            patch("batch_srt.gemma_request") as load_model,
+            patch("batch_srt.polish_and_translate", side_effect=[
+                [("2026", "2026")], [("English.", "补译中文。")],
+            ]) as translate,
+        ):
+            folder = Path(root)
+            raw = folder / "raw"
+            with patch("sys.argv", ["batch_srt", "--url", "https://www.youtube.com/watch?v=testdemo123",
+                                    "--asr-only", "--output-dir", str(raw)]):
+                batch_srt.main()
+            self.assertEqual(json.loads((raw / "transcript.json").read_text())["sourceType"], NATIVE_PARTIAL)
+            with patch("sys.argv", ["batch_srt", "--transcript", str(raw / "testdemo123.source.srt"),
+                                    "--source-duration", "5", "--language", "en", "--source-type", NATIVE_PARTIAL,
+                                    "--output-dir", str(folder / "final")]):
+                batch_srt.main()
+            download.assert_not_called()
+            load_model.assert_called_once_with("mock-model")
+            self.assertEqual([call(*invocation.args) for invocation in translate.call_args_list],
+                             [call(["2026"], "英文"), call(["English."], "简体中文")])
+            self.assertTrue(all(not invocation.kwargs["correct_source"] for invocation in translate.call_args_list))
+            cues = read_srt((folder / "final/testdemo123.source.en-zh.srt").read_bytes(), 5)
+            self.assertEqual([(cue.start, cue.end, cue.text) for cue in cues], [
+                ("00:00:00,000", "00:00:01,000", "English.\n补译中文。"),
+                ("00:00:01,000", "00:00:03,000", "English.\n原生中文。"),
+                ("00:00:03,000", "00:00:04,000", "2026\n2026"),
+            ])
+
+    def test_old_bilingual_raw_srt_with_a_gap_is_translated(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("batch_srt.providers", return_value={"api:fixture": {"label": "Fixture"}}),
+            patch("batch_srt.polish_and_translate", return_value=[("原文。", "Original.")]) as translate,
+        ):
+            root = Path(root)
+            source = root / "old.srt"
+            source.write_text("1\n00:00:00,000 --> 00:00:01,000\n原文。\n", encoding="utf-8")
+            with patch("sys.argv", ["batch_srt", "--transcript", str(source), "--source-duration", "2",
+                                    "--language", "en", "--source-type", NATIVE_DUAL,
+                                    "--translator", "api:fixture", "--output-dir", str(root / "final")]):
+                batch_srt.main()
+            self.assertEqual(translate.call_args.args, (["原文。"], "英文"))
+            self.assertEqual(read_srt((root / "final/old.en-zh.srt").read_bytes())[0].text, "Original.\n原文。")
 
     def test_studio_bilingual_source_passes_through_as_raw_artifact(self):
         native = NativeCaptions([TimedText(100, 1000, "English.\n中文。")], "en", 2, NATIVE_DUAL)

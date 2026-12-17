@@ -14,11 +14,11 @@ import time
 import uuid
 from pathlib import Path
 
-from batch_srt import ROOT, milliseconds, read_srt
+from batch_srt import ROOT, bilingual_lines, milliseconds, read_srt
 from context_translation import available_gemma_models
 from model_config import ASR_NAMES, DEFAULTS, asr_available, providers
 from studio import Studio, StudioError
-from youtube_captions import AUDIO, HAN, NATIVE_DUAL, SOURCES
+from youtube_captions import AUDIO, NATIVE_DUAL, NATIVE_PARTIAL, SOURCES, native_pair_source
 
 STAGES = ("captions", "download", "prepare", "transcribe", "translate", "save")
 STAGE_MARKER = "local-captions-stage:"
@@ -61,12 +61,7 @@ def timing_breakdown(timings, total_ms):
 def captions_for_overlay(path):
     cues = []
     for cue in read_srt(path.read_bytes(), stage="bilingual-cache"):
-        lines = cue.text.splitlines()
-        if len(lines) == 1:
-            # Two native tracks may not cover exactly the same intervals.
-            en, zh = ("", lines[0]) if HAN.search(lines[0]) else (lines[0], "")
-        else:
-            en, zh = lines
+        en, zh = bilingual_lines(cue.text)
         cues.append({"start": milliseconds(cue.start) / 1000,
                      "end": milliseconds(cue.end) / 1000, "en": en, "zh": zh})
     return cues
@@ -225,14 +220,18 @@ class BatchJobs:
         root = self.cache.parent / "transcript-cache" if raw else self.cache
         return root / video_id
 
-    def _cached(self, video_id, raw=False):
+    def _cached(self, video_id, raw=False, *, include_incomplete=False):
         track = self._directory(video_id, raw) / CACHE_FILE
         if not track.is_file():
             return None
         entry = json.loads(track.read_text(encoding="utf-8"))
         if isinstance(entry, list):
-            return {"cues": entry, "file": f"{video_id}.en-zh.srt",
-                    "asr": "large-v3", "editorLabel": "Gemma 4 E4B · 本机"}
+            entry = {"cues": entry, "file": f"{video_id}.en-zh.srt",
+                     "asr": "large-v3", "editorLabel": "Gemma 4 E4B · 本机"}
+        if not raw and not include_incomplete:
+            cues = entry.get("cues") or []
+            if not cues or any(not cue.get("en", "").strip() or not cue.get("zh", "").strip() for cue in cues):
+                return None
         return entry
 
     def _estimate(self, job):
@@ -403,7 +402,7 @@ class BatchJobs:
                     self._download(output, entry, video_id)
                 with self.lock:
                     if not self.closed:
-                        old = self._cached(video_id, raw)
+                        old = self._cached(video_id, raw, include_incomplete=True)
                         final.mkdir(exist_ok=True, mode=0o700)
                         destination = final / entry["file"]
                         output.replace(destination)
@@ -540,12 +539,15 @@ class BatchJobs:
         language, duration = artifact.get("language"), artifact.get("duration")
         if language not in {"en", "zh", "yue"} or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
             raise RuntimeError("Mac Studio 转写没有完整的时长或语种信息。")
-        read_srt(data, duration, stage="studio-transcript")
+        cues = read_srt(data, duration, stage="studio-transcript")
+        if source_type in {NATIVE_DUAL, NATIVE_PARTIAL}:
+            source_type = native_pair_source(cues)
         transcript = staged.parent / f"{job['id']}.srt"
         transcript.write_bytes(data)
         with self.lock:
             add_timings(job, {"returnMs": int((time.monotonic() - return_started) * 1000)})
-            job.update(duration=duration, stage="translate", stageStarted=time.monotonic(), fraction=0)
+            job.update(duration=duration, sourceType=source_type, stage="translate",
+                       stageStarted=time.monotonic(), fraction=0)
             job.pop("remoteProgress", None)
         self._run(job, staged, ("--transcript", str(transcript), "--source-duration", str(duration),
                                 "--language", language, "--source-type", source_type))

@@ -223,8 +223,10 @@ def read_response(answer, requested, correct_source=True):
     return pairs
 
 
-def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progress=None, correct_source=True):
-    request = gemma_request(gemma) if provider is None else lambda prompt: request_api(provider, prompt)
+def polish_and_translate(subtitles, target, *, gemma=None, provider=None, request=None,
+                         progress=None, correct_source=True):
+    if request is None:
+        request = gemma_request(gemma) if provider is None else lambda prompt: request_api(provider, prompt)
     texts = [flatten(text) for text in subtitles]
 
     def translate_range(start, end):

@@ -13,7 +13,7 @@ Use it when a video has no captions or when the available track lacks the langua
 - **Get one bilingual SRT.** Both lines in each cue share the source audio’s start and end times. The captions work in the browser overlay and in players that support SRT.
 - **Track a job and come back to it.** The panel shows progress and estimated time remaining. A completed result shows the actual elapsed time, a breakdown that adds up to the total, and the device and models used. Reopening the video displays the saved measurements. [See the workflow and timing breakdown](#job-workflow-and-timing-breakdown)
 - **Work across Macs.** Choose the current Mac or Mac Studio for transcription, then choose a Studio model, a local model, or a configured API provider for correction and translation.
-- **Reuse existing captions.** Align both languages when available. Translate a single English or Chinese track while keeping its text and timing. Use speech recognition when no usable track is available.
+- **Reuse existing captions.** Align the English and Chinese tracks, then translate the missing language for each one-sided cue. Keep existing text and timecodes. Use speech recognition when no usable track is available.
 - **Process videos in parallel.** Start a task from each YouTube tab. Each tab shows its own progress and result, with automatic queueing when resources are busy.
 
 ## Screenshots
@@ -46,7 +46,7 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 1. When you open a video, the extension looks up its ID in the local bilingual cache. A cache hit shows the subtitles and the timing saved with that result.
 2. When you request new subtitles, the job runs on your Mac or Mac Studio. The job queues on the corresponding device if a process slot or model memory is unavailable.
-3. The service checks YouTube for existing captions. It combines usable English and Chinese tracks, or translates the missing language while keeping a single track's text and timestamps. If there are no usable captions, it downloads the audio, converts it to WAV, transcribes and aligns it, then corrects and translates the result.
+3. The service checks YouTube for existing captions. It keeps complete English and Chinese cues and fills any one-sided cues at their original timestamps. If there are no usable captions, it downloads the audio, converts it to WAV, transcribes and aligns it, then corrects and translates the result.
 4. When using Mac Studio, Studio can return completed bilingual captions or a timestamped source transcript for translation on your Mac or through the selected API. The controlling Mac verifies the returned file, writes the playback cache, and exports it to Downloads when enabled.
 
 **Actual elapsed time** starts when the controlling Mac's service receives a new job and ends when the subtitle cache file and any enabled download copy have been written. The remaining-time estimate updates during processing. The completed panel shows measured durations under **耗时明细** (Timing breakdown).

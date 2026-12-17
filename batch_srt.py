@@ -1,4 +1,4 @@
-"""Create synchronized English, Chinese, and bilingual SRTs from a full audio track."""
+"""Create a synchronized bilingual SRT from existing captions or audio."""
 
 import argparse
 import hashlib
@@ -17,10 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from context_translation import flatten, local_gemma, polish_and_translate
+from context_translation import flatten, gemma_request, local_gemma, polish_and_translate
 from model_config import ASR_NAMES, CACHE, DEFAULTS, GEMMA_MODELS, QWEN_ALIGNER, QWEN_PYTHON, QWEN_REPOS, cached_snapshot, providers
 from translation import EnglishToChinese
-from youtube_captions import AUDIO, NATIVE_DUAL, SOURCES, timecode, youtube_captions
+from youtube_captions import (
+    AUDIO, NATIVE_DUAL, NATIVE_PARTIAL, SOURCES, native_languages, native_pair_source, timecode, youtube_captions,
+)
 
 TIMED_STAGES = {"captions": "captionsMs", "download": "downloadMs", "prepare": "prepareMs", "save": "publishMs"}
 
@@ -185,6 +187,29 @@ def write_srt(cues, texts):
     ).encode("utf-8")
 
 
+def bilingual_lines(text):
+    lines = text.splitlines()
+    if len(lines) != 2 or not all(line.strip() for line in lines):
+        raise ValueError("双语字幕必须每条包含一行英文和一行中文。")
+    return lines
+
+
+def fill_native_gaps(original, translate, report):
+    pairs = [list(native_languages(cue.text)) for cue in original]
+    missing = sum(not line for pair in pairs for line in pair)
+    completed = 0
+    for index, target in enumerate(("英文", "简体中文")):
+        gaps = [pair for pair in pairs if not pair[index]]
+        if not gaps:
+            continue
+        translated = translate([pair[1 - index] for pair in gaps], target,
+                               lambda fraction: report((completed + fraction * len(gaps)) / missing))
+        for pair, (_, line) in zip(gaps, translated, strict=True):
+            pair[index] = line
+        completed += len(gaps)
+    return pairs
+
+
 def publish(directory, stem, tracks):
     directory.mkdir()
     created = []
@@ -281,6 +306,8 @@ def batch(args):
     if not args.output_dir.parent.is_dir():
         raise FileNotFoundError(f"输出目录的上级目录不存在：{args.output_dir.parent}")
     stem, duration, language, original, source = source_transcript(args, progress, timings)
+    if source in {NATIVE_DUAL, NATIVE_PARTIAL}:
+        source = native_pair_source(original)
     if args.report_progress:
         print(f"local-captions-source:{source}", flush=True)
         print(f"local-captions-duration:{duration:.3f}", flush=True)
@@ -296,53 +323,53 @@ def batch(args):
         return
 
     if source == NATIVE_DUAL:
-        progress("save")
-        data = write_srt(original, (cue.text for cue in original))
-        read_srt(data, duration, stage="native-bilingual")
-        publish(args.output_dir, stem, {"en-zh": data})
-        report_timings()
-        return
-
-    provider = None
-    gemma = None
-    if args.translator in GEMMA_MODELS:
-        gemma = local_gemma(args.translation_model, model=args.translator)
-    elif args.translator != "argos":
-        provider = providers().get(args.translator)
-        if not provider:
-            raise ValueError("所选 API 模型未在本机配好。")
-
-    progress("translate")
-    texts = [flatten(cue.text) for cue in original]
-    is_english = language == "en"
-    target = "简体中文" if is_english else "英文"
-    started = time.monotonic()
-    if gemma is not None or provider is not None:
-        label = provider["label"] if provider else GEMMA_MODELS[args.translator][0]
-        action = "校准原文并译成" if source == AUDIO else "将已有字幕译成"
-        print(f"使用 {label} {action}{target}…", flush=True)
+        lines = (cue.text for cue in original)
+    else:
+        provider = None
+        request = None
+        progress("translate")
+        started = time.monotonic()
+        if args.translator in GEMMA_MODELS:
+            request = gemma_request(local_gemma(args.translation_model, model=args.translator))
+            label = GEMMA_MODELS[args.translator][0]
+        elif args.translator == "argos":
+            label = "Argos Translate"
+        else:
+            provider = providers().get(args.translator)
+            if not provider:
+                raise ValueError("所选 API 模型未在本机配好。")
+            label = provider["label"]
 
         def translation_progress(fraction):
             if args.report_progress:
                 print(f"local-captions-progress:{fraction:.4f}", flush=True)
 
-        pairs = polish_and_translate(texts, target, gemma=gemma, provider=provider,
-                                     progress=translation_progress, correct_source=source == AUDIO)
-        texts, translated = zip(*pairs, strict=True)
-    else:
-        if not is_english:
-            raise ValueError("中文原声的英文翻译需要 Gemma 或 API 模型。")
-        translated = EnglishToChinese(ARGOS).translate(texts)
-    timings["translateMs"] = int((time.monotonic() - started) * 1000)
-    if any(not text for text in translated):
-        raise ValueError("本地翻译生成了空字幕。")
-    english, chinese = (texts, translated) if is_english else (translated, texts)
-    bilingual = write_srt(original, (f"{en}\n{zh}" for en, zh in zip(english, chinese, strict=True)))
+        def translate(texts, target, report):
+            action = "校准原文并译成" if source == AUDIO else "将已有字幕译成"
+            print(f"使用 {label} {action}{target}…", flush=True)
+            if args.translator == "argos":
+                if target == "英文":
+                    raise ValueError("中文原声的英文翻译需要 Gemma 或 API 模型。")
+                return list(zip(texts, EnglishToChinese(ARGOS).translate(texts), strict=True))
+            return polish_and_translate(texts, target, request=request, provider=provider,
+                                        progress=report, correct_source=source == AUDIO)
+
+        if source == NATIVE_PARTIAL:
+            lines = ("\n".join(pair) for pair in fill_native_gaps(original, translate, translation_progress))
+        else:
+            is_english = language == "en"
+            target = "简体中文" if is_english else "英文"
+            pairs = translate([flatten(cue.text) for cue in original], target, translation_progress)
+            lines = (f"{text}\n{translated}" if is_english else f"{translated}\n{text}"
+                     for text, translated in pairs)
+        timings["translateMs"] = int((time.monotonic() - started) * 1000)
+
+    bilingual = write_srt(original, lines)
     actual = read_srt(bilingual, duration, stage="bilingual-output")
     if [(cue.start, cue.end) for cue in actual] != [(cue.start, cue.end) for cue in original]:
         raise ValueError("输出字幕的时间轴不一致。")
-    if any(len(cue.text.splitlines()) != 2 for cue in actual):
-        raise ValueError("双语字幕必须每条包含一行英文和一行中文。")
+    for cue in actual:
+        bilingual_lines(cue.text)
     progress("save")
     publish(args.output_dir, stem, {"en-zh": bilingual})
     report_timings()

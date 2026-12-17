@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from batch_jobs import BatchJobs
 from studio import StudioError
+from youtube_captions import NATIVE_PARTIAL
 
 SRT = "1\n00:00:00,000 --> 00:00:01,000\nExample.\n示例。\n"
 ORIGINAL = "1\n00:00:00,000 --> 00:00:01,000\nExample.\n"
@@ -155,3 +156,62 @@ class CaptionTimingTest(unittest.TestCase):
         self.assertEqual(status["editor"], "gemma")
         self.assertEqual(status["regenerationError"], "Example failed")
         self.assertEqual(status["regenerationFailure"], failure)
+
+    def test_incomplete_native_cache_is_replaced_and_exported_after_generation(self):
+        folder = self.jobs.cache / VIDEO
+        folder.mkdir(parents=True)
+        old = folder / f"{VIDEO}.{'0' * 32}.en-zh.srt"
+        old.write_text(ORIGINAL)
+        (folder / "captions.json").write_text(json.dumps({
+            "file": old.name, "sourceType": "native-bilingual", "asr": "qwen-0.6b", "editor": "gemma",
+            "cues": [{"start": 0, "end": 1, "en": "Example.", "zh": ""}],
+        }))
+        self.assertEqual(self.jobs.status(VIDEO, include_cues=True), {"state": "idle"})
+        self.assertIsNone(self.jobs.artifact(VIDEO))
+        with self.assertRaises(ValueError):
+            self.jobs.export(VIDEO, {})
+        self.assertEqual(old.read_text(), ORIGINAL)
+
+        def generate(job, staged):
+            job["sourceType"] = NATIVE_PARTIAL
+            staged.mkdir()
+            (staged / f"{VIDEO}.en-zh.srt").write_text(SRT)
+
+        selection = {"target": "local", "asr": "qwen-0.6b", "editor": "gemma", "autoSave": True}
+        with (
+            patch.object(self.jobs, "_selection", return_value=(selection, "Editor")),
+            patch.object(self.jobs, "_run", side_effect=generate),
+        ):
+            self.jobs.start(VIDEO)
+            with self.jobs.lock:
+                job = self.jobs.jobs.get((VIDEO, False))
+            if job:
+                job["worker"].join(5)
+        status = self.jobs.status(VIDEO, include_cues=True)
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["sourceType"], NATIVE_PARTIAL)
+        self.assertEqual(status["cues"], [{"start": 0, "end": 1, "en": "Example.", "zh": "示例。"}])
+        self.assertEqual((self.folder / "Downloads" / status["download"]).read_text(), SRT)
+        self.assertFalse(old.exists())
+
+    def test_downloads_native_studio_result_to_client_only(self):
+        self.jobs.studio = RemoteFixture()
+        for item in (self.jobs.studio.ready, self.jobs.studio.artifact):
+            item["sourceType"] = NATIVE_PARTIAL
+        selection = {"target": "studio", "asr": "qwen-0.6b", "editor": "studio:gemma", "autoSave": True}
+        with (
+            patch.object(self.jobs, "_selection", return_value=(selection, "Editor")),
+            patch.object(self.jobs.studio, "request", wraps=self.jobs.studio.request) as request,
+        ):
+            self.jobs.start(VIDEO)
+            with self.jobs.lock:
+                job = self.jobs.jobs.get((VIDEO, False))
+            if job:
+                job["worker"].join(5)
+        submitted = [call.args[1] for call in request.call_args_list if len(call.args) > 1]
+        self.assertEqual(len(submitted), 1)
+        self.assertFalse(submitted[0]["autoSave"])
+        status = self.jobs.status(VIDEO, include_cues=True)
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["sourceType"], NATIVE_PARTIAL)
+        self.assertEqual((self.folder / "Downloads" / status["download"]).read_text(), SRT)

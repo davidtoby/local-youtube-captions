@@ -207,6 +207,7 @@ function renderCompletedModels(job) {
 
 function nativeSource(job) {
   return job?.sourceType === "native-bilingual" ? "YouTube 中英字幕"
+    : job?.sourceType === "native-partial" ? "YouTube 字幕 · 补译缺失语言"
     : job?.sourceType === "native-single" ? "YouTube 单语字幕" : "";
 }
 
