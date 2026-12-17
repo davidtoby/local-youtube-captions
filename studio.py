@@ -1,4 +1,4 @@
-"""Reach a remote caption service through a trusted SSH host."""
+"""Reach services on a remote loopback interface through a trusted SSH host."""
 
 import json
 import re
@@ -37,14 +37,14 @@ class Studio:
     def request(self, path, body=None, timeout=5):
         if not STUDIO_ROUTE.fullmatch(path):
             raise ValueError("Mac Studio 的请求路径无效。")
-        return self._loopback_json(8769, path, body, timeout, (
+        return self._loopback_json("字幕服务", 8769, path, body, timeout, (
             "--header", "X-Local-Captions: 1", "--header", f"Origin: {self.origin}",
         ))
 
     def ollama_chat(self, body, timeout=180):
-        return self._loopback_json(11434, "/api/chat", body, timeout)
+        return self._loopback_json("Ollama", 11434, "/api/chat", body, timeout)
 
-    def _loopback_json(self, port, path, body, timeout, headers=()):
+    def _loopback_json(self, service, port, path, body, timeout, headers=()):
         args = [
             "/usr/bin/curl", "-q", "--noproxy", "*", "--silent", "--show-error",
             "--max-time", str(timeout), "--max-filesize", str(8 * 1024 * 1024),
@@ -62,10 +62,18 @@ class Studio:
                 input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", timeout=timeout + 3,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise StudioError(f"暂时无法通过 SSH 连接 {self.label}。") from error
+        except subprocess.TimeoutExpired:
+            raise StudioError(f"等待 {self.label} 上的{service}请求完成超时。") from None
+        except OSError:
+            raise StudioError(f"无法启动连接 {self.label} 所需的本机 SSH 命令。") from None
+        if response.returncode == 255:
+            raise StudioError(f"与 {self.label} 的 SSH 会话建立失败或中断（退出码 255）。")
+        if response.returncode == 7:
+            raise StudioError(f"无法连接 {self.label} 上的{service}（curl 退出码 7）。")
+        if response.returncode == 28:
+            raise StudioError(f"{self.label} 上的{service}请求超过 {timeout} 秒（curl 退出码 28）。")
         if response.returncode:
-            raise StudioError(f"无法连接 {self.label} 上的字幕服务。请检查 SSH 和远端自启动日志。")
+            raise StudioError(f"{self.label} 上的{service}请求失败（远端退出码 {response.returncode}）。")
         payload, _, status = response.stdout.rpartition("\n")
         try:
             result = json.loads(payload)
@@ -73,7 +81,9 @@ class Studio:
             if not isinstance(result, dict):
                 raise ValueError
         except (ValueError, TypeError) as error:
-            raise StudioError(f"{self.label} 返回了无效的字幕响应。") from error
+            raise StudioError(f"{self.label} 上的{service}返回了无效的响应。") from error
         if not 200 <= code < 300:
-            raise StudioError(result.get("error") or f"{self.label} 返回 HTTP {code}。")
+            if service == "字幕服务" and isinstance(result.get("error"), str) and result["error"]:
+                raise StudioError(result["error"])
+            raise StudioError(f"{self.label} 上的{service}返回 HTTP {code}。")
         return result

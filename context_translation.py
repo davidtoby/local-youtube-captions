@@ -5,6 +5,7 @@ import importlib.util
 import json
 import re
 import ssl
+import sys
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -14,6 +15,11 @@ from studio import Studio, StudioError
 
 BATCH_SIZE = 8
 CONTEXT_SIZE = 3
+OLLAMA_MAX_TOKENS = 2048
+
+
+class TranslationTruncated(RuntimeError):
+    pass
 
 
 def local_gemma(explicit_path=None, *, model="gemma"):
@@ -59,22 +65,30 @@ def studio_ollama(provider):
     return None
 
 
+def ollama_content(data):
+    if not isinstance(data, dict):
+        raise ValueError
+    if data.get("done_reason") == "length":
+        raise TranslationTruncated
+    content = data["message"]["content"]
+    if not isinstance(content, str):
+        raise ValueError
+    return content
+
+
 def request_api(provider, prompt):
     messages = [{"role": "user", "content": prompt}]
     body = {"model": provider["model"], "messages": messages}
     ollama = provider["api_type"] == "ollama_chat"
     if ollama:
-        body.update(stream=False, think=False, format="json", options={"temperature": 0})
+        body.update(stream=False, think=False, format="json",
+                    options={"temperature": 0, "num_predict": OLLAMA_MAX_TOKENS})
         studio = studio_ollama(provider)
         if studio:
             try:
-                data = studio.ollama_chat(body)
-                content = data["message"]["content"]
-                if not isinstance(content, str):
-                    raise ValueError
-                return content
+                return ollama_content(studio.ollama_chat(body))
             except StudioError as error:
-                raise RuntimeError(f"{provider['label']} 的 SSH 调用失败：{error}") from None
+                raise RuntimeError(f"{provider['label']} 校准与翻译失败：{error}") from None
             except (KeyError, TypeError, ValueError):
                 raise RuntimeError(f"{provider['label']} 的 Ollama 回复格式异常。") from None
     else:
@@ -90,7 +104,7 @@ def request_api(provider, prompt):
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=90) as response:
             data = json.load(response)
-        return data["message"]["content"] if ollama else data["choices"][0]["message"]["content"]
+        return ollama_content(data) if ollama else data["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"{provider['label']} 请求失败（HTTP {error.code}）。") from None
     except urllib.error.URLError as error:
@@ -184,15 +198,20 @@ def polish_and_translate(subtitles, target, *, gemma=None, provider=None, progre
             "subtitles": current,
             "after": texts[end:end + CONTEXT_SIZE],
         }
-        answer = request(subtitle_prompt(data, target, correct_source))
         try:
+            answer = request(subtitle_prompt(data, target, correct_source))
             return read_response(answer, current, correct_source)
-        except ValueError as error:
-            # Smaller groups recover when a model truncates a long JSON response.
+        except (ValueError, TranslationTruncated) as error:
+            truncated = isinstance(error, TranslationTruncated)
+            if truncated:
+                print(json.dumps({"event": "translation_output_limit", "first_cue": start + 1,
+                                  "last_cue": end, "max_tokens": OLLAMA_MAX_TOKENS,
+                                  "split": end - start > 1}), file=sys.stderr, flush=True)
             if end - start > 1:
                 mid = (start + end) // 2
                 return translate_range(start, mid) + translate_range(mid, end)
-            raise ValueError(f"模型返回的第 {start + 1} 条字幕格式无效。") from error
+            problem = "达到输出上限" if truncated else "格式无效"
+            raise ValueError(f"模型返回的第 {start + 1} 条字幕{problem}。") from error
 
     pairs = []
     for start in range(0, len(texts), BATCH_SIZE):

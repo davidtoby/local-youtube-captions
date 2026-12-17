@@ -83,6 +83,8 @@ After installing the models, run `./install-autostart.command` from the project 
 
 For subtitle timing issues, check `.local/autostart.log` on the Mac that ran the job. Search for `srt_invalid_timing` for validation failures, `qwen_srt_timing_repair` for bounded extensions of zero-duration cues, or `qwen_srt_timing_merge` for merges with the next cue at the same start time. These events include the stage, cue number, timecodes, and audio duration.
 
+For Mac Studio Qwen4 translation failures, the panel distinguishes SSH session failures, an unreachable remote caption service, and Ollama request timeouts. Each Ollama translation batch can generate up to 2,048 tokens. If the model reports truncation, the service retries with smaller batches. With autostart enabled, search for `translation_output_limit` in `.local/autostart.log` on the Mac that sent the translation request to see the affected cue numbers and whether the batch was split.
+
 To run models on a second Mac, install the same service there, run `./setup.command full turbo qwen`, and verify noninteractive SSH access. On the Mac that controls the extension, create `.local/caption-executor.json`, then restart the local service and reload the extension.
 
 ```json

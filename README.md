@@ -83,6 +83,8 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 遇到字幕时间轴问题时，在实际计算的机器上查看 `.local/autostart.log`。搜索 `srt_invalid_timing` 可定位校验失败，`qwen_srt_timing_repair` 记录零时长补时，`qwen_srt_timing_merge` 记录与下一条共用起点时的合并。日志会记录阶段、条目编号、时间码和音轨时长。
 
+遇到 Mac Studio Qwen4 翻译问题时，面板会区分 SSH 会话异常、远端字幕服务不可达和 Ollama 请求超时。每批 Ollama 翻译最多生成 2,048 个 token，模型报告截断时会缩小批次重试。启用自启动的情况下，在发起翻译请求的 Mac 的 `.local/autostart.log` 搜索 `translation_output_limit`，可以看到受影响的字幕编号和是否拆批。
+
 若要从当前 Mac 使用另一台 Mac 的模型，请先在远端安装同一版本的服务，用 `./setup.command full turbo qwen` 准备模型，并验证自己的 SSH 配置可以非交互登录远端。在控制插件的 Mac 上创建 `.local/caption-executor.json`，重启本地服务并重新加载扩展。
 
 ```json
