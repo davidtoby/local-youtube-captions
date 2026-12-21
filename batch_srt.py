@@ -65,31 +65,38 @@ def run(*arguments):
 
 def download_audio(url, job):
     print("获取 YouTube 音轨…", flush=True)
-    metadata = job / "source.json"
-    try:
-        result = subprocess.run(
-            ("yt-dlp", "--ignore-config", "--no-playlist", "--retries", "0",
-             "--fragment-retries", "0", "--extractor-retries", "0",
-             "--abort-on-unavailable-fragments", "--no-simulate",
-             "--no-progress", "-f", "bestaudio", "-o", str(job / "source.%(ext)s"),
-             "--print-to-file", "after_move:%(.{filepath,duration})j", str(metadata),
-             "--", url),
-            check=True, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        )
-    except subprocess.CalledProcessError as error:
-        diagnostics = error.stderr or ""
-        if diagnostics:
-            print(diagnostics, file=sys.stderr, end="", flush=True)
-        if re.search(r"(?im)^ERROR:.*HTTP Error 403\b", diagnostics):
-            raise RuntimeError(
-                "YouTube 拒绝下载音轨（HTTP 403）。请在执行字幕任务的 Mac 上运行 "
-                "brew upgrade yt-dlp 后重试。"
-            ) from error
-        raise RuntimeError("YouTube 音轨提取失败。可用 --file 处理已有的本地音视频。") from error
-    if result.stderr:
-        print(result.stderr, file=sys.stderr, end="", flush=True)
-    source = json.loads(metadata.read_text(encoding="utf-8"))
-    return Path(source["filepath"]), source.get("duration")
+    for name, checks in (("source", ()), ("retry", ("--check-formats",))):
+        metadata = job / f"{name}.json"
+        try:
+            result = subprocess.run(
+                ("yt-dlp", "--ignore-config", "--no-playlist", "--retries", "0",
+                 "--fragment-retries", "0", "--extractor-retries", "0",
+                 "--abort-on-unavailable-fragments", "--no-simulate", *checks,
+                 "--no-progress", "-f", "bestaudio", "-o", str(job / f"{name}.%(ext)s"),
+                 "--print-to-file", "after_move:%(.{filepath,duration})j", str(metadata),
+                 "--", url),
+                check=True, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            )
+        except FileNotFoundError as error:
+            raise RuntimeError("执行字幕任务的 Mac 缺少 yt-dlp。请运行 brew install yt-dlp。") from error
+        except subprocess.CalledProcessError as error:
+            diagnostics = error.stderr or ""
+            if diagnostics:
+                print(diagnostics, file=sys.stderr, end="", flush=True)
+            forbidden = re.search(r"(?im)^ERROR:.*HTTP Error 403\b", diagnostics)
+            if not checks and forbidden:
+                print("YouTube 音轨返回 HTTP 403，重新检查可用音轨并重试一次…", flush=True)
+                continue
+            if forbidden or checks:
+                raise RuntimeError(
+                    "YouTube 拒绝下载音轨（HTTP 403），检查候选音轨后重试仍失败。"
+                    "请在执行字幕任务的 Mac 上检查版本，必要时运行 brew upgrade yt-dlp。"
+                ) from error
+            raise RuntimeError("YouTube 音轨提取失败。可用 --file 处理已有的本地音视频。") from error
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end="", flush=True)
+        source = json.loads(metadata.read_text(encoding="utf-8"))
+        return Path(source["filepath"]), source.get("duration")
 
 
 def audio_duration(audio):

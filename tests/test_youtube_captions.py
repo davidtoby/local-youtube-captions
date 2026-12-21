@@ -26,12 +26,42 @@ class NativeCaptionTest(unittest.TestCase):
                 problem = subprocess.CalledProcessError(1, ["yt-dlp"], stderr=stderr)
                 with (
                     tempfile.TemporaryDirectory() as root,
-                    patch("batch_srt.subprocess.run", side_effect=problem),
+                    patch("batch_srt.subprocess.run", side_effect=problem) as run_download,
                     redirect_stderr(log),
-                    self.assertRaisesRegex(RuntimeError, r"YouTube 拒绝下载音轨（HTTP 403）。.*brew upgrade yt-dlp"),
+                    self.assertRaisesRegex(RuntimeError, r"HTTP 403.*重试仍失败.*brew upgrade yt-dlp"),
                 ):
                     batch_srt.download_audio("https://www.youtube.com/watch?v=testdemo123", Path(root))
                 self.assertIn(stderr, log.getvalue())
+                self.assertEqual(run_download.call_count, 2)
+                self.assertNotIn("--check-formats", run_download.call_args_list[0].args[0])
+                self.assertIn("--check-formats", run_download.call_args.args[0])
+
+    def test_audio_retry_returns_fresh_checked_download(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "source.json").write_text('{"filepath": "stale"}')
+            final = folder / "retry.webm"
+
+            def download(command, **kwargs):
+                if "--check-formats" not in command:
+                    raise subprocess.CalledProcessError(1, command, stderr="ERROR: HTTP Error 403\n")
+                (folder / "retry.json").write_text(json.dumps({"filepath": str(final), "duration": 64}))
+                return subprocess.CompletedProcess(command, 0, stderr="")
+
+            with patch("batch_srt.subprocess.run", side_effect=download), redirect_stderr(io.StringIO()):
+                self.assertEqual(batch_srt.download_audio("https://www.youtube.com/watch?v=testdemo123", folder),
+                                 (final, 64))
+
+    def test_other_download_failures_do_not_retry(self):
+        problem = subprocess.CalledProcessError(1, ["yt-dlp"], stderr="ERROR: Video unavailable\n")
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("batch_srt.subprocess.run", side_effect=problem) as run_download,
+            redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(RuntimeError, "YouTube 音轨提取失败"),
+        ):
+            batch_srt.download_audio("https://www.youtube.com/watch?v=testdemo123", Path(root))
+        run_download.assert_called_once()
 
     def test_aligns_independent_native_tracks_and_preserves_gaps(self):
         info = {"duration": 10, "subtitles": {"en": [{"name": "english"}], "zh-CN": [{"name": "chinese"}]}}

@@ -16,6 +16,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from batch_jobs import BatchJobs
+from downloader_status import installed_version, stable_release, update_available, version_string
+from studio import StudioError
 from translation import EnglishToChinese
 
 ROOT = Path(__file__).resolve().parent
@@ -131,6 +133,9 @@ class CaptionHandler(BaseHTTPRequestHandler):
         if request.path == "/config":
             self.write_json(200, self.server.batch_jobs.config(parse_qs(request.query).get("target", [None])[0]))
             return
+        if request.path == "/downloader":
+            self.downloader(parse_qs(request.query).get("target", [None])[0])
+            return
         batch = VIDEO_JOB.fullmatch(request.path)
         if not batch or batch[3] == "/export":
             self.write_json(404, {"error": "Not found"})
@@ -151,6 +156,30 @@ class CaptionHandler(BaseHTTPRequestHandler):
             self.write_json(500, {"error": "无法读取本地字幕缓存。"})
             return
         self.write_json(200, status)
+
+    def downloader(self, target):
+        if target is None:
+            self.write_json(200, {"installed": installed_version()})
+            return
+        if target == "studio":
+            studio = self.server.batch_jobs.studio
+            if not studio:
+                self.write_json(400, {"error": "未配置 Mac Studio。"})
+                return
+            try:
+                installed = version_string(studio.request("/downloader", timeout=3).get("installed"))
+            except StudioError:
+                self.write_json(200, {"device": studio.label, "unreachable": True})
+                return
+            device = studio.label
+        elif target == "local":
+            installed, device = installed_version(), "本机"
+        else:
+            self.write_json(400, {"error": "计算设备选项无效。"})
+            return
+        latest = stable_release() if installed else None
+        self.write_json(200, {"device": device, "installed": installed, "latest": latest,
+                              "updateAvailable": update_available(installed, latest)})
 
     def do_OPTIONS(self):
         if not self.valid_extension():

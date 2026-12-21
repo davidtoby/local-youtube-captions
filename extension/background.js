@@ -74,13 +74,13 @@ async function liveToggle(tabId, videoId) {
   }
 }
 
-async function localRequest(path, method = "GET", data) {
+async function localRequest(path, method = "GET", data, timeout = 6500) {
   let response;
   try {
     const headers = { "X-Local-Captions": "1" };
     if (data) headers["Content-Type"] = "application/json";
     response = await fetch(service + path, { method, headers,
-      body: data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(6500) });
+      body: data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(timeout) });
   } catch {
     throw new Error("请运行 start.command 启动本地字幕服务。");
   }
@@ -105,6 +105,9 @@ async function panel(message) {
   }
   if (message.type === "target-config") {
     return { config: await localRequest("/config?" + new URLSearchParams({ target: message.target })) };
+  }
+  if (message.type === "downloader-status") {
+    return localRequest("/downloader?" + new URLSearchParams({ target: message.target }), "GET", undefined, 10000);
   }
 
   const page = await pageState(tabId);

@@ -6,7 +6,7 @@ import shlex
 import subprocess
 
 SSH_DESTINATION = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*")
-STUDIO_ROUTE = re.compile(r"/config\?target=local|/(?:batch|transcript)/[A-Za-z0-9_-]{11}(?:/artifact)?")
+STUDIO_ROUTE = re.compile(r"/config\?target=local|/downloader|/(?:batch|transcript)/[A-Za-z0-9_-]{11}(?:/artifact)?")
 
 
 class StudioError(RuntimeError):

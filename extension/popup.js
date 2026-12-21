@@ -29,6 +29,7 @@ const settings = byId("settings");
 const target = byId("target");
 const targetLabel = byId("target-label");
 const capacity = byId("capacity");
+const downloaderStatus = byId("downloader-status");
 const asr = byId("asr");
 const editor = byId("editor");
 const autoSave = byId("autosave");
@@ -95,6 +96,31 @@ function setConfig(config) {
   populate(asr, config.asrs, defaultAsr);
   populate(editor, config.editors, config.defaults.editor);
   autoSave.checked = config.defaults.autoSave;
+}
+
+async function checkDownloader() {
+  const config = configuration;
+  const videoId = state?.videoId;
+  downloaderStatus.hidden = !config?.connected || !videoId;
+  if (downloaderStatus.hidden) return;
+  const device = config.targets.find((item) => item.id === config.target)?.label || "所选设备";
+  downloaderStatus.textContent = `${device} · 正在检查 yt-dlp 版本…`;
+  let text;
+  try {
+    const status = await request("downloader-status", { tabId: state.tabId, videoId, target: config.target });
+    if (status.unreachable) text = "无法读取 yt-dlp 版本，请检查设备的字幕服务。";
+    else if (!status.installed) text = "无法读取 yt-dlp 版本，请检查是否已安装。";
+    else if (status.updateAvailable) {
+      text = `yt-dlp ${status.installed} → ${status.latest} 可更新。请在这台 Mac 上运行 brew upgrade yt-dlp。`;
+    } else {
+      text = `yt-dlp ${status.installed} · ${status.latest ? "已达到最新稳定版" : "暂时无法查询最新稳定版"}`;
+    }
+  } catch {
+    text = "暂时无法检查 yt-dlp 版本。";
+  }
+  if (config === configuration) {
+    downloaderStatus.textContent = `${device} · ${text}`;
+  }
 }
 
 function etaLabel(seconds) {
@@ -296,6 +322,7 @@ async function refresh() {
     if (id !== refreshId) return;
     if (current.config) setConfig(current.config);
     state = current;
+    if (current.config) void checkDownloader();
     render();
   } catch (problem) {
     if (id === refreshId) {
@@ -368,6 +395,7 @@ target.addEventListener("change", async () => {
       tabId: state.tabId, videoId: state.videoId, target: target.value,
     });
     setConfig(config);
+    void checkDownloader();
   } catch (problem) {
     message = problem.message;
     setConfig(configuration);

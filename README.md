@@ -42,7 +42,9 @@ brew install uv ffmpeg whisper-cpp openai-whisper yt-dlp
 
 `full` 安装默认组合 **Whisper Large v3 + Gemma 4 E4B**。如需额外安装 Turbo 和两款 Qwen 模型，运行 `./setup.command turbo qwen`。已有的模型会复用。更新已安装版本时，重启 `start.command`，在 Chrome 扩展页点「重新加载」，再刷新视频页。
 
-如果面板提示 YouTube 音轨下载遇到 HTTP 403，请在执行任务的那台 Mac 上运行 `brew upgrade yt-dlp`，然后重试。使用已有的本地音视频时，可改用下文的 `--file` 命令行方式。
+生成设置会显示所选设备安装的 `yt-dlp` 版本，并提示是否有较新的稳定版。安装版本通过字幕服务读取，稳定版信息取自 GitHub 并缓存。更新不会自动安装。
+
+音轨下载遇到 HTTP 403 时，服务会重新检查 YouTube 提供的候选音轨，并重试一次。如果仍然失败，可检查面板版本提示，在执行任务的那台 Mac 上运行 `HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_AUTOREMOVE=1 brew upgrade yt-dlp`。使用已有的本地音视频时，可使用下文的 `--file` 命令行方式。
 
 ## 任务流程与耗时明细
 
