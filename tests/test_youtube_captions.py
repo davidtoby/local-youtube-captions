@@ -1,6 +1,9 @@
+import io
 import json
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -13,6 +16,23 @@ from youtube_captions import (
 
 
 class NativeCaptionTest(unittest.TestCase):
+    def test_audio_http_403_reports_download_refusal_and_keeps_diagnostics(self):
+        for stderr in (
+            "ERROR: unable to download video data: HTTP Error 403: Forbidden\n",
+            "WARNING: n challenge solving failed\nERROR: unable to download video data: HTTP Error 403: Forbidden\n",
+        ):
+            with self.subTest(stderr=stderr):
+                log = io.StringIO()
+                problem = subprocess.CalledProcessError(1, ["yt-dlp"], stderr=stderr)
+                with (
+                    tempfile.TemporaryDirectory() as root,
+                    patch("batch_srt.subprocess.run", side_effect=problem),
+                    redirect_stderr(log),
+                    self.assertRaisesRegex(RuntimeError, r"YouTube 拒绝下载音轨（HTTP 403）。.*brew upgrade yt-dlp"),
+                ):
+                    batch_srt.download_audio("https://www.youtube.com/watch?v=testdemo123", Path(root))
+                self.assertIn(stderr, log.getvalue())
+
     def test_aligns_independent_native_tracks_and_preserves_gaps(self):
         info = {"duration": 10, "subtitles": {"en": [{"name": "english"}], "zh-CN": [{"name": "chinese"}]}}
         tracks = {
